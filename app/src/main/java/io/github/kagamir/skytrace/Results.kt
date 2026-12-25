@@ -10,18 +10,19 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.core.graphics.drawable.toDrawable
+import androidx.core.view.doOnLayout
 import androidx.core.view.isVisible
 
 internal class Results(
     c: Context,
-    private val plan: Plan,
+    private val data: SearchResults,
     back: () -> Unit,
     private val preview: (Passage) -> Unit,
     adjust: () -> Unit,
     private val loadYear: (Results, Int) -> Unit
 ) : LinearLayout(c) {
-    private val all = mutableListOf<Passage>()
-    private var loadedYears = 0
+    val plan get() = data.plan
+    private val loadedYears get() = data.loadedYears
     private var loading = false
     private val status = c.label("", 12, ICE)
     private val retry = c.control("计算失败，点此重试") { loadNext() }
@@ -29,8 +30,9 @@ internal class Results(
     private val empty = c.label("", 15, SOFT)
     private val adapter = Events()
     private val list = ListView(c)
-    private var body: TargetBody? = null
-    private var phase = -1
+    private val filterBar = HorizontalScrollView(c)
+    private var body by data::body
+    private var phase by data::phase
     private val phaseFilter = c.control("全部月相 ▾") { choosePhase() }
 
     init {
@@ -63,12 +65,12 @@ internal class Results(
                 phaseFilter.pad(10,6)
                 put(phaseFilter, WRAP, left = 6)
             }
-            put(HorizontalScrollView(c).apply {
+            put(filterBar.apply {
                 isHorizontalScrollBarEnabled = false
                 addView(filters)
             })
             put(status.apply { pad(20, 4) })
-            put(retry.apply { isVisible = false }, WRAP)
+            put(retry.apply { isVisible = data.failed }, WRAP)
             list.apply {
                 divider = Color.TRANSPARENT.toDrawable()
                 dividerHeight = dp(8)
@@ -80,7 +82,8 @@ internal class Results(
                     override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
 
                     override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
-                        if (!loading && loadedYears < Plan.YEARS && visible > 0 && first + visible >= total - 2 &&
+                        if (this@Results.isVisible && !loading && loadedYears < Plan.YEARS &&
+                            visible > 0 && first + visible >= total - 2 &&
                             (first > 0 || !view.canScrollVertically(1))) {
                             // Defer until ListView has finished measuring and laying out its rows.
                             val year = loadedYears
@@ -94,12 +97,31 @@ internal class Results(
             put(list, MATCH, 0, 1f)
             list.emptyView = empty
         }
-        refresh()
+        updateStatus()
+        refresh(reset = false)
     }
 
-    fun loadNext() {
-        if (loading || loadedYears == Plan.YEARS || parent == null) return
+    fun rememberPosition() {
+        if (!isVisible) return
+        data.filterScroll = filterBar.scrollX
+        val row = list.getChildAt(0) ?: return
+        data.firstVisible = adapter.items.getOrNull(list.firstVisiblePosition)
+        data.topOffset = row.top
+    }
+
+    fun restorePosition() {
+        isVisible = true
+        filterBar.doOnLayout { filterBar.scrollTo(data.filterScroll, 0) }
+        // setSelectionFromTop adds ListView's current internal padding, zero before its first layout.
+        val position = data.firstVisible?.let { adapter.items.indexOf(it) } ?: -1
+        if (position >= 0) list.setSelectionFromTop(position, data.topOffset - list.listPaddingTop)
+        if (adapter.isEmpty && !data.failed) loadNext()
+    }
+
+    private fun loadNext() {
+        if (!isVisible || loading || loadedYears == Plan.YEARS || parent == null) return
         loading = true
+        data.failed = false
         retry.isVisible = false
         if (adapter.isEmpty) empty.setText(R.string.search_empty_loading)
         progress(0)
@@ -111,19 +133,24 @@ internal class Results(
     }
 
     fun appendPage(hits: List<Passage>) {
-        all.addAll(hits)
-        // A passage that entered just before the boundary can peak after a different body enters.
-        all.sortBy { it.timeMs }
-        loadedYears++
+        data.append(hits)
         loading = false
-        status.text = if (loadedYears == Plan.YEARS) context.getString(R.string.search_finished)
-            else context.getString(R.string.search_more, loadedYears, Plan.YEARS)
+        updateStatus()
         refresh(reset = false)
+    }
+
+    private fun updateStatus() {
+        status.text = when {
+            data.failed -> context.getString(R.string.search_loaded, loadedYears, Plan.YEARS)
+            loadedYears == Plan.YEARS -> context.getString(R.string.search_finished)
+            else -> context.getString(R.string.search_more, loadedYears, Plan.YEARS)
+        }
     }
 
     fun loadFailed() {
         loading = false
-        status.text = context.getString(R.string.search_loaded, loadedYears, Plan.YEARS)
+        data.failed = true
+        updateStatus()
         retry.isVisible = true
         if (adapter.isEmpty) empty.text = ""
     }
@@ -140,6 +167,7 @@ internal class Results(
     }
 
     private fun refresh(reset: Boolean = true) {
+        val all = data.all
         val suns = all.count { it.body == TargetBody.SUN }
         chips[0].text = context.getString(R.string.count_all, all.size)
         chips[1].text = context.getString(R.string.count_sun, suns)
@@ -153,10 +181,7 @@ internal class Results(
             all.isEmpty() -> "未来十年没有日月中心经过该范围\n\n点「调整」更改目标角度，或回到取景界面放宽半径。"
             else -> "没有符合筛选条件的时刻\n\n试试「全部」或其他月相。"
         }
-        adapter.items = all.filter {
-            (body == null || it.body == body) &&
-                (phase < 0 || phaseLabel(it.phaseDeg) == phaseLabel(phase * 45.0))
-        }
+        adapter.items = data.filtered()
         adapter.notifyDataSetChanged()
         if (reset) list.setSelection(0)
         // An empty filtered page has no scroll events. Keep searching until there is something to show.

@@ -24,6 +24,7 @@ internal class Finder(
     help: () -> Unit,
     private val requestCamera: () -> Unit,
     private val clearAim: () -> Unit,
+    returnToResults: () -> Unit,
     search: () -> Unit
 ) : FrameLayout(c) {
     val preview = PreviewView(c).apply {
@@ -44,6 +45,15 @@ internal class Finder(
     private var lens: LensChoice? = null
     private var sensorFocalPx: Float? = null
     private val site = c.control("等待定位", manual)
+    private val resultsButton = c.control("返回搜索结果", returnToResults).apply {
+        visibility = GONE
+        textSize = 13f
+        setTextColor(AMBER)
+        background = c.box(PANEL, 14, 0x55ffc573)
+    }
+    var canReturnToResults: Boolean
+        get() = resultsButton.isVisible
+        set(value) { resultsButton.isVisible = value }
     private val note = c.label("", 12, ICE)
     private val az = c.label("—", 23, WHITE, true)
     private val alt = c.label("—", 23, WHITE, true)
@@ -109,6 +119,7 @@ internal class Finder(
                 put(row().apply {
                     site.textSize = 13f
                     put(site, 0, WRAP, 1f)
+                    put(resultsButton, WRAP, left = 8)
                     put(resume, WRAP, left = 8)
                 }, top = 6)
             }

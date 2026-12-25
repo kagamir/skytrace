@@ -113,6 +113,7 @@ internal class Controls(private val activity: MainActivity) {
             put(label("04　挑选拍摄时间", 16, AMBER, true), top = 16)
             put(label("最多搜索未来十年。先显示第一年，上滑到列表末尾自动加载下一年。筛选按钮上的数字只统计已加载的结果。", 14), top = 6)
             put(label("点开结果，选「取景框预览」，即可查看日月在搜索机位、最接近准星时刻的位置。可继续拖动时间轴，点「回到现在」恢复原来的定位方式。", 14, ICE), top = 6)
+            put(label("点「返回搜索结果」或按系统返回键，会回到刚才浏览的位置，保留筛选条件和已加载的结果。", 14, ICE), top = 6)
             put(label("结果包含负仰角和白天的月亮。月相图展示盈亏，实际倾角随时间和地点变化。标记和结果未考虑地球、地形或建筑遮挡，请现场确认能否看到。", 14), top = 6)
             put(label("机上计算，无网络权限。相机画面不保存。", 13, ICE), top = 16)
             put(control("开源许可证") { showLicenses() }.apply {

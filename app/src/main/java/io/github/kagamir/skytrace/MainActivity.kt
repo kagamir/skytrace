@@ -8,6 +8,7 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraState
 import androidx.camera.view.PreviewView
@@ -16,6 +17,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import androidx.lifecycle.ViewModel
 import java.time.ZoneId
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Future
@@ -23,6 +26,11 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 private const val CAMERA_TIMEOUT_MS = 8_000L
+
+// Retain the data across configuration changes without putting ten years of passages in a Bundle.
+internal class SearchStore : ViewModel() {
+    var current: SearchResults? = null
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
@@ -41,6 +49,8 @@ class MainActivity : ComponentActivity() {
     private val unavailableLenses = mutableSetOf<String>()
     private var onScreen = false
     private var activePlan: Plan? = null
+    private val searches by viewModels<SearchStore>()
+    private var results: Results? = null
     private val worker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private var task: Future<*>? = null
     private var liveSite: Site? = null
@@ -85,7 +95,7 @@ class MainActivity : ComponentActivity() {
             fixed = null
             startCamera()
             render()
-        }, ::search)
+        }, ::returnToResults, ::search)
         finder.onTimeChanged = { time ->
             if (time == null && previewPlan != null) {
                 watchSky(null, null)
@@ -106,10 +116,24 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(finder, MATCH, MATCH)
         onBackPressedDispatcher.addCallback(this) {
-            if (activePlan != null) showFinder() else if (!finder.closeRadius()) finish()
+            when {
+                activePlan != null -> showFinder()
+                finder.closeRadius() -> Unit
+                results != null -> returnToResults()
+                else -> finish()
+            }
         }
         val savedPlan = state?.readPlan()
-        if (savedPlan != null) {
+        val retained = searches.current
+        if (retained != null) {
+            val page = attachResults(retained)
+            if (savedPlan != null) {
+                displayResults(page)
+            } else {
+                page.isVisible = false
+                finder.canReturnToResults = true
+            }
+        } else if (savedPlan != null) {
             begin(savedPlan)
         } else if (state == null && (!allowed(CAMERA) || !allowed(ACCESS_FINE_LOCATION))) {
             permissions.launch(arrayOf(CAMERA, ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION))
@@ -117,6 +141,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        results?.rememberPosition()
         val out = outState
         out.putString("lens", selectedLens)
         previewMs?.let { out.putLong("previewMs", it) }
@@ -328,11 +353,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun previewResult(plan: Plan, item: Passage) {
+        val page = results ?: return
         if (activePlan !== plan || isDestroyed) return
+        page.rememberPosition()
+        page.isVisible = false
         fixed = null
         previewMs = item.timeMs
         useSite(plan)
-        showFinder()
+        resumeFinder()
+    }
+
+    private fun returnToResults() {
+        val page = results ?: return
+        if (activePlan != null) return
+        finder.closeRadius()
+        displayResults(page)
+        if (previewPlan != null) {
+            previewMs = null
+            useSite()
+        }
     }
 
     private fun edit(plan: Plan? = null) {
@@ -352,14 +391,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showFinder() {
+    private fun discardResults() {
         task?.cancel(true)
         task = null
+        results?.let { root.removeView(it) }
+        results = null
+        searches.current = null
+    }
+
+    private fun showFinder() {
+        discardResults()
+        resumeFinder()
+    }
+
+    private fun resumeFinder() {
         activePlan = null
-        if (finder.parent == null) {
-            root.removeAllViews()
-            root.addView(finder, MATCH, MATCH)
-        }
+        finder.canReturnToResults = results != null
+        if (finder.parent == null) root.addView(finder, MATCH, MATCH)
         if (onScreen) {
             field.start()
             startCamera()
@@ -381,20 +429,34 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun begin(plan: Plan) {
-        activePlan = plan
+        discardResults()
+        val page = attachResults(SearchResults(plan))
+        displayResults(page)
+    }
+
+    private fun attachResults(data: SearchResults): Results {
+        val plan = data.plan
+        val page = Results(this, data, ::showFinder,
+            preview = { previewResult(plan, it) }, adjust = { edit(plan) },
+            loadYear = { view, year -> loadYear(plan, view, year) })
+        searches.current = data
+        results = page
+        root.addView(page, MATCH, MATCH)
+        return page
+    }
+
+    private fun displayResults(page: Results) {
+        activePlan = page.plan
         field.stop()
         watchSky(null)
         stopCamera()
-        root.removeAllViews()
-        val results = Results(this, plan, ::showFinder,
-            preview = { previewResult(plan, it) }, adjust = { edit(plan) },
-            loadYear = { view, year -> loadYear(plan, view, year) })
-        root.addView(results, MATCH, MATCH)
-        results.loadNext()
+        root.removeView(finder)
+        page.restorePosition()
     }
 
     private fun loadYear(plan: Plan, results: Results, year: Int) {
-        fun current() = activePlan === plan && !isDestroyed && results.parent === root
+        // Finish an in-flight page during preview, but never deliver it to a replacement search.
+        fun current() = this.results === results && !isDestroyed
         if (!current()) return
         task = worker.submit {
             try {
