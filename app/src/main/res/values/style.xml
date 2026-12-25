@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">逐曜</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#09121C</item>
+        <item name="android:colorAccent">#FFC573</item>
+        <item name="android:statusBarColor">#09121C</item>
+        <item name="android:navigationBarColor">#09121C</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

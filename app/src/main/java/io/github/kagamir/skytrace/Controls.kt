@@ -1,0 +1,117 @@
+package io.github.kagamir.skytrace
+
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.text.InputType
+import android.view.View
+import android.widget.*
+
+/** Input is WGS84 latitude/longitude, matching LocationManager's native coordinate system. */
+internal class Controls(private val activity: MainActivity) {
+    private fun Context.field(hintText: String, initial: String?): EditText =
+        EditText(this).apply {
+            setSingleLine()
+            hint = hintText
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or
+                InputType.TYPE_NUMBER_FLAG_SIGNED
+            setText(initial ?: "")
+            setSelectAllOnFocus(true)
+            setTextColor(WHITE)
+            setHintTextColor(SOFT)
+            textSize = 16f
+        }
+
+    private fun EditText.value(range: ClosedFloatingPointRange<Double>): Double? {
+        val number = text.toString().trim().replace(',', '.').toDoubleOrNull()
+        if (number != null && number in range) return number
+        error = "范围 ${range.start} 至 ${range.endInclusive}"
+        requestFocus()
+        return null
+    }
+
+    private fun form(title: String, fields: View, positive: String, alternate: String, other: () -> Unit, submit: () -> Boolean) {
+        val d = AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setView(ScrollView(activity).apply { addView(fields) })
+            .setNegativeButton("取消", null)
+            .setNeutralButton(alternate) { _, _ -> other() }
+            .setPositiveButton(positive, null)
+            .show()
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { if (submit()) d.dismiss() }
+    }
+
+    fun manual(site: Site?, aim: Aim?, useGps: () -> Unit, apply: (Site, Aim?) -> Unit) = with(activity) {
+        val lat = field("纬度（北正南负）", site?.lat?.dec(6))
+        val lon = field("经度（东正西负）", site?.lon?.dec(6))
+        val height = field("高度（米）", site?.height?.dec(1) ?: "0")
+        val az = field("方位角 0–360°", aim?.az?.dec(3))
+        val alt = field("仰角 0–90°", aim?.alt?.dec(3))
+        val body = stack().apply {
+            pad(24, 8)
+            put(label("拍摄机位  ·  WGS84", 13, AMBER, true))
+            put(lat); put(lon); put(height)
+            put(label("目标  ·  从真北顺时针计量", 13, AMBER, true), top = 12)
+            put(az); put(alt)
+            put(label("清空两个角度即可用相机瞄准。机位和手动角度仅在本次使用中保留。", 13, SOFT), top = 8)
+        }
+        form("机位与目标", body, "应用", "使用 GPS", useGps) {
+            val position = Site(
+                lat.value(-90.0..90.0) ?: return@form false,
+                lon.value(-180.0..180.0) ?: return@form false,
+                height.value(-500.0..9000.0) ?: return@form false
+            )
+            val direction = if (az.text.isBlank() && alt.text.isBlank()) null else Aim(
+                (az.value(0.0..360.0) ?: return@form false) % 360,
+                alt.value(0.0..90.0) ?: return@form false
+            )
+            apply(position, direction)
+            true
+        }
+    }
+
+    fun calibrate(raw: Aim?, azOffset: Double, altOffset: Double, apply: (Double, Double) -> Unit) = with(activity) {
+        val az = field("方位修正量（°）", azOffset.dec(2))
+        val alt = field("仰角修正量（°）", altOffset.dec(2))
+        val body = stack().apply {
+            pad(24, 8)
+            put(label("先远离金属和磁性保护壳，将手机在空中缓慢绕 8 字。用已知方向的地标核对中心准星。", 14, SOFT))
+            raw?.let { put(label("原始真北方位 ${it.az.deg()} · 仰角 ${it.alt.deg()}", 14, ICE), top = 12) }
+            put(label("修正量 = 已知角度 − 原始读数", 14, AMBER), top = 12)
+            put(label("方位修正（°）", 13, SOFT), top = 8)
+            put(az)
+            put(label("仰角修正（°）", 13, SOFT), top = 8)
+            put(alt)
+            put(label("仅修正本次实景读数，手动输入的目标角度不受影响。", 13, SOFT), top = 8)
+        }
+        form("校准准星", body, "应用", "归零", { apply(0.0, 0.0) }) {
+            val x = az.value(-180.0..180.0) ?: return@form false
+            val y = alt.value(-45.0..45.0) ?: return@form false
+            apply(x, y)
+            true
+        }
+    }
+
+    fun help() = with(activity) {
+        val body = stack().apply {
+            pad(24, 8)
+            put(label("01　站在实际拍摄位置", 16, AMBER, true))
+            put(label("允许相机和精确定位，在室外等待卫星定位。点机位标签也可直接输入经纬度。", 14, WHITE), top = 6)
+            put(label("02　对准想要的日月中心", 16, AMBER, true), top = 16)
+            put(label("将中央圆点放到塔尖上方，保持稳定。准星外圈仅辅助瞄准。点击搜索会锁定当时的机位与方向。请勿直接对准太阳。", 14), top = 6)
+            put(label("03　选择允许偏差", 16, AMBER, true), top = 16)
+            put(label("0.25° 约等于一个月亮的视半径。手机罗盘可能偏差数度，可以先扩大搜索范围，再用已知地标校正。", 14), top = 6)
+            put(label("04　挑选拍摄时间", 16, AMBER, true), top = 16)
+            put(label("按手机时区显示未来一年内的所有经过，包括白天的月亮。月相图展示盈亏，实际倾角随时间和地点变化。近地平线折射、建筑和天气会影响可见性。", 14), top = 6)
+            put(label("机上计算，无网络权限。相机画面不保存。", 13, ICE), top = 16)
+            put(label(assets.open("astronomy-license.txt").bufferedReader().use { it.readText() }, 11, SOFT), top = 18)
+        }
+        AlertDialog.Builder(this).setTitle("逐曜  ·  使用说明")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNeutralButton("权限设置") { _, _ ->
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }.setPositiveButton("明白了", null).show()
+    }
+}

@@ -1,0 +1,154 @@
+package io.github.kagamir.skytrace
+
+import android.content.Context
+import android.graphics.Color
+import android.view.Gravity
+import android.view.View
+import android.widget.*
+import androidx.camera.view.PreviewView
+
+/** The preview and reticle share one container so neither system bars nor HUD padding move the aim. */
+internal class Finder(
+    c: Context,
+    private val manual: () -> Unit,
+    private val calibrate: () -> Unit,
+    help: () -> Unit,
+    private val requestCamera: () -> Unit,
+    private val clearAim: () -> Unit,
+    search: () -> Unit
+) : FrameLayout(c) {
+    val preview = PreviewView(c).apply {
+        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        scaleType = PreviewView.ScaleType.FILL_CENTER
+    }
+    private val target = SightView(c)
+    private val site = c.control("等待定位", manual)
+    private val note = c.label("", 12, ICE)
+    private val az = c.label("—", 23, WHITE, true)
+    private val alt = c.label("—", 23, WHITE, true)
+    private val run = c.control("锁定准星并搜索一年", search)
+    private val resume = c.control("回到实景", clearAim)
+    private val cameraButton = c.control("允许相机", requestCamera)
+    private val hint = c.label("", 13, WHITE)
+    private val radius = c.control("半径 0.5°") { pickRadius() }
+    private val compact = c.resources.configuration.screenHeightDp < 680
+    var tolerance = 0.5
+        set(value) {
+            field = value
+            radius.text = "半径 ${value}°"
+        }
+
+    init {
+        setBackgroundColor(INK)
+        addView(preview, MATCH, MATCH)
+        addView(target, MATCH, MATCH)
+        with(c) {
+            val top = stack().apply {
+                pad(16, 10)
+                val bar = row().apply {
+                    put(ImageView(c).apply { setImageResource(R.drawable.ic_orbit) }, dp(36), dp(36))
+                    put(label("逐曜", 21, WHITE, true).apply {
+                        setShadowLayer(5f,0f,2f,Color.BLACK)
+                    }, 0, WRAP, 1f, left = 9)
+                    put(control("校准", calibrate), WRAP)
+                    put(control("说明", help), WRAP, left = 6)
+                }
+                put(bar)
+                put(row().apply {
+                    site.textSize = 13f
+                    put(site, 0, WRAP, 1f)
+                    put(resume, WRAP, left = 8)
+                }, top = 6)
+            }
+            addView(top, LayoutParams(MATCH, WRAP, Gravity.TOP))
+            addView(cameraButton, LayoutParams(WRAP, WRAP, Gravity.CENTER).apply {
+                bottomMargin = dp(64)
+            })
+            cameraButton.visibility = GONE
+            hint.background = box(GLASS, 14)
+            hint.gravity = Gravity.CENTER
+            hint.pad(12, 6)
+            addView(hint, LayoutParams(WRAP, WRAP, Gravity.CENTER).apply { topMargin = dp(62) })
+
+            val dock = stack().apply {
+                background = box(GLASS, 23, BORDER)
+                pad(14, if (compact) 10 else 16)
+                put(row().apply {
+                    fun reading(title: String, display: TextView) = stack().apply {
+                        put(label(title, 12, SOFT))
+                        put(display, top = 3)
+                    }
+                    put(reading("方位 · 真北", az), 0, WRAP, 1f)
+                    put(reading("仰角", alt), 0, WRAP, 1f)
+                    radius.textSize = 13f
+                    radius.background = box(PANEL,14,0x55ffc573)
+                    radius.setTextColor(AMBER)
+                    put(radius, WRAP)
+                })
+                put(note, top = if (compact) 4 else 10)
+                run.selectColor(true)
+                run.textSize = 16f
+                put(row().apply {
+                    val enter = control("手动", manual)
+                    enter.selectColor(false)
+                    put(enter, WRAP, dp(50))
+                    put(run, 0, dp(50), 1f, left = 8)
+                }, top = if (compact) 8 else 14)
+            }
+            addView(dock, LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
+                setMargins(dp(14),0,dp(14),dp(12))
+            })
+            paint(null, null, false, false)
+        }
+    }
+
+    fun cameraIssue(issue: String?) {
+        cameraButton.visibility = if (issue == null) GONE else VISIBLE
+        cameraButton.text = issue
+    }
+
+    private fun pickRadius() {
+        val radii = doubleArrayOf(0.1,0.25,0.5,1.0,2.0,3.0)
+        val options = radii.map { "${it}°" }.toTypedArray()
+        android.app.AlertDialog.Builder(context)
+            .setTitle("允许的中心偏差")
+            .setSingleChoiceItems(options, radii.indexOfFirst { it == tolerance }) { dialog, which ->
+                tolerance = radii[which]
+                dialog.dismiss()
+            }.setNegativeButton("取消", null).show()
+    }
+
+    fun paint(data: Reading?, direction: Aim?, fixed: Boolean, trimmed: Boolean) {
+        val location = data?.site
+        val ready = direction != null && direction.alt in 0.0..90.0 && location != null
+        val via = data?.locationNote ?: "等待机位"
+        val accuracy = data?.accuracyM?.let { "  ±${it.roundToIntSafe()} m" } ?: ""
+        val status = if (location == null) via else "$via$accuracy"
+        if (site.text != status) site.text = status
+        resume.visibility = if (fixed) VISIBLE else GONE
+        target.bearing = if (fixed) null else direction?.az
+        target.visibility = if (fixed) INVISIBLE else VISIBLE
+        val info = when {
+            fixed -> "手动角度 · 实景瞄准已暂停"
+            direction != null && direction.alt < 0 -> "向上抬起手机，目标需在地平线上方"
+            direction != null && direction.alt > 90 -> "仰角超出范围，请检查修正量"
+            !ready -> "对准目标，或点「手动」输入"
+            else -> "稳住手机，将中心点对准目标"
+        }
+        if (info != hint.text) hint.text = info
+        val bearing = direction?.az?.deg() ?: "—"
+        val elevation = direction?.alt?.deg() ?: "—"
+        if (az.text != bearing) az.text = bearing
+        if (alt.text != elevation) alt.text = elevation
+        val coords = location?.let { "${it.lat.dec(4)}, ${it.lon.dec(4)}" }
+        val state = if (fixed) "指定角度" else data?.sensorNote ?: "准备中"
+        val message = listOfNotNull(coords, state, if (trimmed && !fixed) "已修正" else null).joinToString("  ·  ")
+        if (note.text != message) note.text = message
+        run.isEnabled = ready
+        run.alpha = if (ready) 1f else .55f
+        val action = if (fixed) "搜索未来一年" else "锁定准星并搜索一年"
+        if (run.text != action) run.text = action
+    }
+
+    private fun Float.roundToIntSafe() = if (isFinite()) Math.round(this) else 0
+}
