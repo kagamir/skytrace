@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraInfo
+import androidx.camera.core.CameraState
 import androidx.camera.view.PreviewView
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
@@ -21,6 +22,8 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+
+private const val CAMERA_TIMEOUT_MS = 8_000L
 
 class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
@@ -181,59 +184,82 @@ class MainActivity : ComponentActivity() {
     private fun bindLens(service: ProcessCameraProvider, ticket: Int) {
         val catalog = RearLenses(service, unavailableLenses)
         val options = catalog.choices
-        val choice = options.firstOrNull { it.key == selectedLens } ?: options.first { it.key == catalog.defaultKey }
-        selectedLens = choice.key
-        val isDefault = choice.key == catalog.defaultKey
+        val initial = options.firstOrNull { it.key == selectedLens } ?: options.first { it.key == catalog.defaultKey }
+        var zoomRequest = 0
+        fun current() = ticket == cameraRequest && !isDestroyed
 
-        fun failed() {
-            if (ticket != cameraRequest || isDestroyed) return
-            if (isDefault) {
+        fun failed(choice: LensChoice) {
+            if (!current()) return
+            if (choice.key == catalog.defaultKey && zoomRequest > 1) {
+                // Rebinding resets zoom to 1×. Only retry a user reset, never an initial bind.
+                startCamera()
+            } else if (choice.key == catalog.defaultKey) {
                 stopCamera()
                 finder.cameraIssue("后摄不可用 · 点击重试")
             } else {
                 unavailableLenses.add(choice.key)
-                selectedLens = null
-                Toast.makeText(this, "该镜头不可用，正在切回主摄", Toast.LENGTH_SHORT).show()
+                selectedLens = choice.fallbackKey
+                if (selectedLens == null) {
+                    Toast.makeText(this, "该镜头不可用，正在切回主摄", Toast.LENGTH_SHORT).show()
+                }
                 startCamera()
             }
         }
 
         finder.preview.visibility = android.view.View.VISIBLE
-        finder.showLenses(options, choice) {
-            selectedLens = it.key
-            startCamera()
-        }
         try {
-            val preview = catalog.preview(choice.lens, finder.preview.surfaceProvider)
-            val bound = service.bindToLifecycle(this, catalog.selector(choice.lens), preview)
+            val preview = catalog.preview(initial.lens, finder.preview.surfaceProvider)
+            val bound = service.bindToLifecycle(this, catalog.selector(initial.lens), preview)
             activeCamera = bound.cameraInfo
             val size = preview.resolutionInfo?.resolution
-            if (choice.zoom == 1f && (bound.cameraInfo.zoomState.value?.zoomRatio ?: 1f) == 1f) {
-                finder.setLens(choice, size)
-            } else {
-                val zoom = bound.cameraControl.setZoomRatio(choice.zoom)
-                zoom.addListener({
-                    if (ticket == cameraRequest && !isDestroyed) {
-                        try {
-                            zoom.get()
-                            finder.setLens(choice, size)
-                        } catch (_: Exception) {
-                            failed()
-                        }
+
+            fun select(choice: LensChoice) {
+                if (!current()) return
+                selectedLens = choice.key
+                if (choice.lens != initial.lens) {
+                    startCamera()
+                    return
+                }
+                finder.showLenses(options, choice, ::select)
+                // CameraX cancels a previous zoom when a new request arrives. Invalidate
+                // its callback before setZoomRatio, even when switching back to 1×.
+                val request = ++zoomRequest
+                if (request == 1 && choice.zoom == 1f && (bound.cameraInfo.zoomState.value?.zoomRatio ?: 1f) == 1f) {
+                    finder.setLens(choice, size)
+                    return
+                }
+                try {
+                    val zoom = bound.cameraControl.setZoomRatio(choice.zoom)
+                    val timeout = Runnable {
+                        if (current() && request == zoomRequest && !zoom.isDone) failed(choice)
                     }
-                }, ContextCompat.getMainExecutor(this))
+                    finder.postDelayed(timeout, CAMERA_TIMEOUT_MS)
+                    zoom.addListener({
+                        finder.removeCallbacks(timeout)
+                        if (current() && request == zoomRequest) {
+                            if (runCatching { zoom.get() }.isSuccess) finder.setLens(choice, size)
+                            else failed(choice)
+                        }
+                    }, ContextCompat.getMainExecutor(this))
+                } catch (_: Exception) {
+                    failed(choice)
+                }
             }
-            if (!isDefault) {
+
+            select(initial)
+            if (current() && initial.lens.id != catalog.defaultKey) {
                 // Some camera HALs advertise a physical output but reject the preview session.
                 bound.cameraInfo.cameraState.observe(this) { state ->
-                    if (state.error != null) finder.post { failed() }
+                    if (state.error?.type == CameraState.ErrorType.CRITICAL) finder.post { failed(initial) }
                 }
                 finder.postDelayed({
-                    if (finder.preview.previewStreamState.value != PreviewView.StreamState.STREAMING) failed()
-                }, 8_000L)
+                    if (current() && finder.preview.previewStreamState.value != PreviewView.StreamState.STREAMING) {
+                        failed(initial)
+                    }
+                }, CAMERA_TIMEOUT_MS)
             }
         } catch (_: Exception) {
-            failed()
+            failed(initial)
         }
     }
 

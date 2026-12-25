@@ -9,6 +9,7 @@ import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import kotlin.math.roundToInt
 
 /** A physical output must be requested through its parent logical camera. */
 internal data class RearLens(
@@ -31,7 +32,8 @@ internal data class LensChoice(
     val label: String,
     val ratio: Float,
     val parent: RearLens? = null,
-    val zoom: Float = 1f
+    val zoom: Float = 1f,
+    val fallbackKey: String? = null
 ) {
     val key = if (zoom == 1f) lens.id else "${lens.id}/zoom/$zoom"
 
@@ -51,14 +53,22 @@ internal data class LensChoice(
 /** The first entry is CameraX's default back camera. Keep that as the 1× reference. */
 internal fun lensChoices(
     cameras: List<RearLens>, systemZoom: ClosedFloatingPointRange<Float>? = null,
-    unavailable: Set<String> = emptySet()
+    unavailable: Set<String> = emptySet(), preferLogicalZoom: Boolean = true
 ): List<LensChoice> {
     val main = cameras.firstOrNull() ?: return emptyList()
     val choices = mutableListOf<LensChoice>()
-    fun label(ratio: Float) = ratio.toDouble().dec(1).removeSuffix(".0") + "×"
+    fun rounded(ratio: Float) = (ratio * 10).roundToInt() / 10f
+    fun label(ratio: Float) = rounded(ratio).toDouble().dec(1).removeSuffix(".0") + "×"
+
+    fun zoomChoice(zoom: Float): LensChoice? {
+        if (systemZoom == null || zoom !in systemZoom || zoom <= 0f || zoom in 0.95f..1.05f) return null
+        val option = LensChoice(main, "${label(zoom)}\n变焦", zoom, zoom = zoom)
+        return option.takeUnless { option.key in unavailable || choices.any { it.key == option.key } }
+    }
+
     // Some devices expose the same module separately and inside a logical camera.
+    val children = cameras.filter { it.parentId == main.id }.map { it.id }.toSet()
     for (lens in cameras.sortedBy { it.parentId != null }.distinctBy { it.id }) {
-        if (lens != main && lens.id in unavailable) continue
         val parent = cameras.firstOrNull { it.id == lens.parentId }
         val ratio = when {
             lens == main -> 1f
@@ -67,19 +77,27 @@ internal fun lensChoices(
         }
         if (parent?.normalized != null && lens.normalized != null &&
             lens.normalized / parent.normalized in 0.95f..1.05f) continue
-        val name = ratio?.let(::label)?.takeUnless { name -> choices.any { it.label == name } }
-            ?: "后摄${choices.size + 1}"
-        choices.add(LensChoice(lens, name, ratio ?: 1f, parent))
+        val stop = ratio?.let(::rounded)?.takeUnless { value -> choices.any { rounded(it.ratio) == value } }
+        val name = stop?.let(::label) ?: "后摄${choices.size + 1}"
+        val direct = LensChoice(lens, name, ratio ?: 1f, parent)
+            .takeUnless { lens != main && lens.id in unavailable }
+        // Use the displayed stop. For example, a 0.58× estimate may be exposed as 0.6×.
+        val zoom = if (lens != main && stop != null && systemZoom != null && !systemZoom.isEmpty()) {
+            val supported = stop.coerceIn(systemZoom)
+            if (rounded(supported) == stop) zoomChoice(supported) else null
+        } else null
+        // A physical ID does not guarantee that the HAL accepts a physical Preview surface.
+        // Keep the other route for this stop only, without waiting for every lens to fail.
+        val routes = if (preferLogicalZoom && lens.id in children) listOfNotNull(zoom, direct)
+            else listOfNotNull(direct, zoom)
+        routes.firstOrNull()?.let { choices.add(it.copy(fallbackKey = routes.getOrNull(1)?.key)) }
     }
     // Some logical multi-cameras expose only zoom controls. Never label these as lenses.
     if (systemZoom != null && choices.size == 1) {
         val wide = systemZoom.start
         val tele = minOf(3f, systemZoom.endInclusive)
-        for (zoom in listOf(wide, tele)) {
-            if (zoom !in systemZoom || zoom <= 0f || zoom in 0.95f..1.05f) continue
-            val option = LensChoice(main, "${label(zoom)}\n变焦", zoom, zoom = zoom)
-            if (option.key !in unavailable) choices.add(option)
-        }
+        zoomChoice(wide)?.let(choices::add)
+        zoomChoice(tele)?.let(choices::add)
     }
     return choices.sortedBy { it.ratio }
 }
@@ -127,7 +145,8 @@ internal class RearLenses(provider: ProcessCameraProvider, unavailable: Set<Stri
         val range = if (zoom != null && (zoom.minZoomRatio < 1f || main.isLogicalMultiCameraSupported)) {
             zoom.minZoomRatio..zoom.maxZoomRatio
         } else null
-        choices = lensChoices(lenses, range, unavailable)
+        // Pre-Android 11 CameraX zoom only crops the sensor. Prefer direct outputs there.
+        choices = lensChoices(lenses, range, unavailable, preferLogicalZoom = Build.VERSION.SDK_INT >= 30)
     }
 
     fun selector(lens: RearLens) = selectors[lens.parentId ?: lens.id] ?: CameraSelector.DEFAULT_BACK_CAMERA
