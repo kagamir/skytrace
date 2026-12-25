@@ -13,7 +13,8 @@ import java.time.ZoneId
 import kotlin.math.abs
 
 /** Slide the hour marks under a fixed cursor. One dp represents one minute. */
-internal class TimeRuler(context: Context, private val select: (Long?) -> Unit) : View(context) {
+internal class TimeRuler(context: Context) : View(context) {
+    var select: (Long?) -> Unit = {}
     private val unit = resources.displayMetrics.density
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER

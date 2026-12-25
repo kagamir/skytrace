@@ -52,8 +52,8 @@ internal class Finder(
     private var lastManualAim: Aim? = null
     private var lastTrimmed = false
     private var lastReady: Boolean? = null
-    var onTimeChanged: (Long?) -> Unit = {}
-    private val ruler = TimeRuler(c) { onTimeChanged(it) }
+    private val ruler = TimeRuler(c)
+    var onTimeChanged by ruler::select
     private val nowButton = c.control("回到现在") { onTimeChanged(null) }.apply {
         background = c.box(PANEL, 14, BORDER)
         textSize = 13f
