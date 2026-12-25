@@ -19,7 +19,7 @@ private const val READOUT_MS = 500L
 /** The preview and reticle share one container so neither system bars nor HUD padding move the aim. */
 internal class Finder(
     c: Context,
-    private val manual: () -> Unit,
+    manual: () -> Unit,
     private val calibrate: () -> Unit,
     help: () -> Unit,
     private val requestCamera: () -> Unit,
@@ -44,7 +44,9 @@ internal class Finder(
     }
     private var lens: LensChoice? = null
     private var sensorFocalPx: Float? = null
-    private val site = c.control("等待定位", manual)
+    private val brand = c.row()
+    private val compass = CompassView(c)
+    private val locationButton = LocationButton(c).apply { setOnClickListener { manual() } }
     private val resultsButton = c.control("返回搜索结果", returnToResults).apply {
         visibility = GONE
         textSize = 13f
@@ -53,10 +55,13 @@ internal class Finder(
     }
     var canReturnToResults: Boolean
         get() = resultsButton.isVisible
-        set(value) { resultsButton.isVisible = value }
+        set(value) {
+            resultsButton.isVisible = value
+            updateOverlays()
+        }
     private val note = c.label("", 12, ICE)
-    private val az = c.label("—", 23, WHITE, true)
-    private val alt = c.label("—", 23, WHITE, true)
+    private val az = c.label("—", 18, WHITE, true)
+    private val alt = c.label("—", 18, WHITE, true)
     private var nextReadout = 0L
     private var hasReadout = false
     private var lastReading: Reading? = null
@@ -65,26 +70,17 @@ internal class Finder(
     private var lastReady: Boolean? = null
     private val ruler = TimeRuler(c)
     var onTimeChanged by ruler::select
+    private var previewing = false
     private val nowButton = c.control("回到现在") { onTimeChanged(null) }.apply {
-        background = c.box(PANEL, 14, BORDER)
+        background = c.box(0xa3091521.toInt(), 22, 0x80ffc573.toInt())
+        setTextColor(AMBER)
+        setShadowLayer(3f, 0f, 1f, Color.BLACK)
         textSize = 13f
-        pad(8, 0)
-        isEnabled = false
-        alpha = .55f
-    }
-    private val timeRow = c.row().apply {
+        pad(14, 0)
         visibility = GONE
-        put(ruler, 0, c.dp(48), 1f)
-        put(nowButton, WRAP, c.dp(44), left = 8)
+        alpha = .88f
     }
-    private val sun = c.label("", 12, AMBER)
-    private val moon = c.label("", 12, ICE)
-    private val skyRow = c.row().apply {
-        visibility = GONE
-        put(sun, 0, WRAP, 1f)
-        put(moon, 0, WRAP, 1f, left = 6)
-    }
-    private val run = c.control("锁定准星并搜索十年", search)
+    private val run = c.control("搜索", search)
     private val resume = c.control("回到实景", clearAim)
     private val cameraButton = c.control("", requestCamera)
     private val hint = c.label("", 13, WHITE)
@@ -107,21 +103,22 @@ internal class Finder(
         with(c) {
             header.apply {
                 pad(16, 10)
-                val bar = row().apply {
+                brand.apply {
                     put(ImageView(c).apply { setImageResource(R.drawable.ic_orbit) }, dp(36), dp(36))
                     put(label("逐曜", 21, WHITE, true).apply {
                         setShadowLayer(5f,0f,2f,Color.BLACK)
                     }, 0, WRAP, 1f, left = 9)
-                    put(control("校准", calibrate), WRAP)
-                    put(control("说明", help), WRAP, left = 6)
                 }
-                put(bar)
                 put(row().apply {
-                    site.textSize = 13f
-                    put(site, 0, WRAP, 1f)
-                    put(resultsButton, WRAP, left = 8)
-                    put(resume, WRAP, left = 8)
-                }, top = 6)
+                    put(FrameLayout(c).apply {
+                        addView(brand, MATCH, WRAP)
+                        addView(resultsButton, WRAP, WRAP)
+                        addView(resume, WRAP, WRAP)
+                    }, 0, WRAP, 1f)
+                    put(control("校准", calibrate), WRAP, left = 6)
+                    put(control("说明", help), WRAP, left = 6)
+                })
+                put(compass, MATCH, dp(48), top = 6)
             }
             addView(header, LayoutParams(MATCH, WRAP, Gravity.TOP))
             addView(cameraButton, LayoutParams(WRAP, WRAP, Gravity.CENTER).apply {
@@ -138,7 +135,7 @@ internal class Finder(
                 background = box(GLASS, 23, BORDER)
                 // Leave the centre reticle clear on short displays, including system bar insets.
                 pad(14, when { shortScreen -> 6; compact -> 10; else -> 16 })
-                put(timeRow)
+                put(ruler, MATCH, dp(48))
                 put(row().apply {
                     fun reading(title: String, display: TextView) = stack().apply {
                         put(label(title, 12, SOFT))
@@ -153,14 +150,11 @@ internal class Finder(
                     put(radius, WRAP)
                 })
                 val gap = when { shortScreen -> 2; compact -> 4; else -> 10 }
-                put(skyRow, top = gap)
                 put(note, top = gap)
                 run.selectColor(true)
                 run.textSize = 16f
                 put(row().apply {
-                    val enter = control("手动", manual)
-                    enter.selectColor(false)
-                    put(enter, WRAP, dp(50))
+                    put(locationButton, dp(50), dp(50))
                     put(run, 0, dp(50), 1f, left = 8)
                 }, top = gap + 4)
             }
@@ -168,6 +162,9 @@ internal class Finder(
                 setMargins(dp(14),0,dp(14),dp(if (shortScreen) 6 else 12))
             }
             addView(dock, bottomPanel())
+            addView(nowButton, LayoutParams(WRAP, dp(44), Gravity.END or Gravity.BOTTOM).apply {
+                marginEnd = dp(16)
+            })
             setupRadiusPanel()
             addView(radiusPanel, bottomPanel())
             paint(null, null, null, false)
@@ -176,11 +173,16 @@ internal class Finder(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (hint.isVisible && hint.bottom > dock.top) {
+        if (nowButton.isVisible) {
+            nowButton.offsetTopAndBottom(dock.top - context.dp(4) - nowButton.bottom)
+        }
+        if (hint.isVisible && (hint.bottom > dock.top ||
+                nowButton.isVisible && hint.right > nowButton.left && hint.bottom > nowButton.top)) {
             hint.offsetTopAndBottom(header.bottom + context.dp(4) - hint.top)
         }
         val panel = if (radiusPanel.isVisible) radiusPanel else dock
-        target.setGuideBounds(header.bottom, panel.top, if (lensBar.isVisible) lensBar.height else 0)
+        target.setGuideBounds(header.bottom, panel.top, if (lensBar.isVisible) lensBar.height else 0,
+            nowButton.takeIf { it.isVisible })
     }
 
     fun showLenses(options: List<LensChoice>, selected: LensChoice, choose: (LensChoice) -> Unit) {
@@ -247,22 +249,12 @@ internal class Finder(
 
     fun showTime(previewMs: Long?, nowMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()) {
         ruler.show(previewMs, nowMs, zone)
-        val previewing = previewMs != null
-        if (nowButton.isEnabled == previewing) return
-        nowButton.isEnabled = previewing
-        nowButton.alpha = if (previewing) 1f else .55f
-        nowButton.setTextColor(if (previewing) AMBER else WHITE)
+        previewing = previewMs != null
+        updateOverlays()
     }
 
     fun showSky(sky: LiveSky?) {
         target.sky = sky
-        skyRow.visibility = if (sky == null) GONE else VISIBLE
-        if (sky == null) return
-        fun Aim.angles() = "${az.dec(1)}° / ${if (alt > 0) "+" else ""}${alt.dec(1)}°"
-        val solar = "太阳  ${sky.sun.angles()}"
-        val lunar = "月亮  ${sky.moon.angles()}"
-        if (sun.text != solar) sun.text = solar
-        if (moon.text != lunar) moon.text = lunar
     }
 
     fun cameraIssue(issue: String?) {
@@ -342,6 +334,8 @@ internal class Finder(
 
     private fun updateOverlays() {
         val editing = radiusPanel.isVisible
+        brand.isVisible = !resultsButton.isVisible && !resume.isVisible
+        nowButton.isVisible = previewing && ruler.isVisible && !editing
         target.visibility = if (lastManualAim == null || editing) VISIBLE else INVISIBLE
         hint.isVisible = !editing && hint.text.isNotEmpty()
         cameraButton.isVisible = !editing && cameraButton.text.isNotEmpty()
@@ -353,7 +347,7 @@ internal class Finder(
         val direction = manualAim ?: location?.let { pose?.aim }
         val ready = direction != null && direction.alt in ALTITUDE_RANGE && location != null
         target.pose = if (fixed) null else pose
-        target.bearing = if (fixed) null else direction?.az
+        compass.update(manualAim?.az ?: pose?.aim?.az, magneticNorth = location == null && !fixed)
 
         // The HUD and search use the latest pose. Only sample the two numeric readouts at 2 Hz.
         val now = SystemClock.uptimeMillis()
@@ -368,24 +362,21 @@ internal class Finder(
             if (alt.text != elevation) alt.text = elevation
         }
         if (!modeChanged && lastReady == ready && previous?.locationNote == data?.locationNote &&
-            previous?.accuracyM == data?.accuracyM && previous?.site == location &&
+            previous?.accuracyM == data?.accuracyM && previous?.searching == data?.searching && previous?.site == location &&
             previous?.sensorNote == data?.sensorNote) return
         lastReading = data
         lastManualAim = manualAim
         lastReady = ready
         lastTrimmed = trimmed
-        val via = data?.locationNote ?: "等待机位"
-        val accuracy = data?.accuracyM?.let { "  ±${it.roundToIntSafe()} m" } ?: ""
-        val status = if (location == null) via else "$via$accuracy"
-        if (site.text != status) site.text = status
+        locationButton.update(data)
         resume.visibility = if (fixed) VISIBLE else GONE
-        timeRow.visibility = if (!fixed && location != null) VISIBLE else GONE
+        ruler.isVisible = !fixed && location != null
         // Keep the middle of the live image clear for low-altitude markers.
         val info = when {
             fixed -> "手动角度 · 实景瞄准已暂停"
             direction != null && direction.alt !in ALTITUDE_RANGE -> "仰角超出范围，请检查修正量"
-            location == null -> "等待定位，或点「手动」输入机位"
-            !ready -> "对准目标，或点「手动」输入"
+            location == null -> data?.locationNote ?: "等待定位，或点左下角图标输入机位"
+            !ready -> "对准目标，或点左下角图标输入角度"
             else -> null
         }
         if (hint.text != info.orEmpty()) hint.text = info
@@ -396,13 +387,7 @@ internal class Finder(
         if (note.text != message) note.text = message
         run.isEnabled = ready
         run.alpha = if (ready) 1f else .55f
-        val action = when {
-            location == null -> "缺少定位数据"
-            fixed -> "搜索未来十年"
-            else -> "锁定准星并搜索十年"
-        }
+        val action = if (location == null) "缺少定位数据" else "搜索"
         if (run.text != action) run.text = action
     }
-
-    private fun Float.roundToIntSafe() = if (isFinite()) Math.round(this) else 0
 }

@@ -8,7 +8,7 @@ internal object SearchRadius {
     const val DEFAULT = 0.5
     private const val STEPS_PER_DEGREE = 20
     private const val FIRST = 2 // 0.1°
-    const val LAST_PROGRESS = 10 * STEPS_PER_DEGREE - FIRST
+    const val LAST_PROGRESS = 20 * STEPS_PER_DEGREE - FIRST
 
     fun degrees(progress: Int) =
         (FIRST + progress.coerceIn(0, LAST_PROGRESS)).toDouble() / STEPS_PER_DEGREE

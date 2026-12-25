@@ -80,15 +80,11 @@ internal class SightView(context: Context) : View(context) {
         set(value) { if (field != value) { field = value; invalidate() } }
     var sky: LiveSky? = null
         set(value) { field = value; invalidate() }
-    var bearing: Double? = null
-        set(value) { if (field != value) { field = value; invalidate() } }
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
-    private val directions = arrayOf("北","东北","东","东南","南","西南","西","西北")
-    private val ticks = Array(24) { if (it % 3 == 0) directions[it / 3] else "${it * 15}°" }
     private val density = resources.displayMetrics.density
     private val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 11.5f
@@ -104,8 +100,9 @@ internal class SightView(context: Context) : View(context) {
     private var lensHalfHeight = 0f
     private var minY = 0f
     private var maxY = 0f
-    // Centre, lens controls, two icons, three captions and two arcs of the search circle.
-    private val reserved = Array(9) { RectF() }
+    private val floatingButton = RectF()
+    // Centre, lens and time controls, two icons, three captions and two arcs of the search circle.
+    private val reserved = Array(10) { RectF() }
     private var ringRadius = 0f
     private var used = 0
     private val dashes = DashPathEffect(floatArrayOf(14f, 5f), 0f)
@@ -116,10 +113,16 @@ internal class SightView(context: Context) : View(context) {
         close()
     }
 
-    fun setGuideBounds(headerBottom: Int, dockTop: Int, lensHeight: Int) {
+    fun setGuideBounds(headerBottom: Int, dockTop: Int, lensHeight: Int, timeButton: View?) {
         topInset = headerBottom / density
         bottomInset = (height - dockTop) / density
         lensHalfHeight = lensHeight / (2f * density)
+        if (timeButton == null) floatingButton.setEmpty() else {
+            floatingButton.set(
+                (timeButton.left - width / 2f) / density, (timeButton.top - height / 2f) / density,
+                (timeButton.right - width / 2f) / density, (timeButton.bottom - height / 2f) / density
+            )
+        }
         invalidate()
     }
 
@@ -220,13 +223,13 @@ internal class SightView(context: Context) : View(context) {
         }
         // Only clamp text. The horizon and body centres retain the camera's full projection.
         minY = topInset - h / 2 + 13f
-        if (bearing != null && h > 520) minY = max(minY, -h * 0.28f + 36f)
         maxY = h / 2 - bottomInset - 13f
         if (maxY < minY) return
         used = 0
         // Large circles can contain labels. Always keep the central sight clear.
         val centre = min(ringRadius + 14f, 37f)
         reserve(0f, 0f, centre, centre)
+        if (!floatingButton.isEmpty) reserved[used++].set(floatingButton)
         if (lensHalfHeight > 0) reserve(-w / 2 + 24f, 0f, 20f, lensHalfHeight + 2f)
         val sun = sky?.let { projection.guide(it.sun) }
         val moon = sky?.let { projection.guide(it.moon) }
@@ -306,28 +309,6 @@ internal class SightView(context: Context) : View(context) {
         ringRadius = SearchRadius.projected(focal, tolerance) / density
         drawSky(c, w, h)
         drawReticle(c, ringRadius)
-        val az = bearing
-        if (az != null && h > 520) {
-            c.translate(0f, -h * 0.28f)
-            pen.style = Paint.Style.FILL
-            pen.color = 0x9a071420.toInt()
-            val half = min(196f, w / 2 - 16f)
-            c.drawRoundRect(-half, -23f, half, 23f, 12f, 12f, pen)
-            c.clipRect(-half + 6, -23f, half - 6, 23f)
-            pen.textSize = 11f
-            pen.strokeWidth = 1.2f
-            for (tick in (az / 5).toInt() - 10 .. (az / 5).toInt() + 10) {
-                val x = (tick * 5 - az).toFloat() * 4.4f
-                val major = tick % 3 == 0
-                val direction = (tick * 5 + 360) % 360
-                pen.color = if (direction % 45 == 0) AMBER else WHITE
-                c.drawLine(x, 15f, x, if (major) 5f else 10f, pen)
-                if (major) c.drawText(ticks[direction / 15], x, -3f, pen)
-            }
-            pen.color = AMBER
-            pen.strokeWidth = 3f
-            c.drawLine(0f,12f,0f,21f,pen)
-        }
         c.restore()
     }
 }

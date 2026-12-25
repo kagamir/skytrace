@@ -30,7 +30,8 @@ internal data class Reading(
     val compassAccuracy: Int,
     val declination: Double?,
     val locationNote: String,
-    val sensorNote: String
+    val sensorNote: String,
+    val searching: Boolean = false
 ) {
     // Without a site, pitch and roll are usable but heading is still magnetic.
     val aim: Aim? get() = if (declination != null) pose?.aim else null
@@ -135,6 +136,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
     private var site: Site? = null
     private var declination: Double? = null
     private var precise = false
+    private var gpsEnabled = false
     private var gpsNote = "等待定位"
 
     private val listener = object : SensorEventListener {
@@ -210,12 +212,15 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
         }
 
         override fun onProviderEnabled(provider: String) {
+            if (!running || fixedSite != null) return
+            gpsEnabled = true
             gpsNote = "搜星中，请移至室外"
             emit()
         }
 
         override fun onProviderDisabled(provider: String) {
-            if (fixedSite != null) return
+            if (!running || fixedSite != null) return
+            gpsEnabled = false
             gpsNote = "请开启系统定位"
             fix = null
             setSite(null)
@@ -239,6 +244,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
     }
 
     private fun stopGps() {
+        gpsEnabled = false
         try {
             locations?.removeUpdates(gps)
         } catch (_: SecurityException) {
@@ -273,10 +279,13 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
                 else -> "搜星中，请移至室外"
             }
             manager.requestLocationUpdates(provider, 2_000L, 0f, gps, main.looper)
+            gpsEnabled = enabled
             if (enabled) manager.getLastKnownLocation(provider)?.let(gps::onLocationChanged)
         } catch (_: SecurityException) {
+            gpsEnabled = false
             gpsNote = "请授权精确位置"
         } catch (_: IllegalArgumentException) {
+            gpsEnabled = false
             gpsNote = "GPS 不可用"
         }
     }
@@ -306,7 +315,8 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
             fallback -> "磁力计 · 真北"
             else -> "真北"
         }
-        onReading(Reading(pose, site, accuracy, quality, declination, locationNote, sensorNote))
+        onReading(Reading(pose, site, accuracy, quality, declination, locationNote, sensorNote,
+            searching = gpsEnabled && site == null))
     }
 
     // Expire old data even when the phone stops reporting sensor or location events.
