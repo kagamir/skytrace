@@ -23,6 +23,7 @@ class PlanTest {
     @Test fun trimWrapsNorthInEitherDirection() {
         assertEquals(Aim(359.0, 18.5), Aim(2.0, 19.0).corrected(-3.0, -0.5))
         assertEquals(Aim(1.0, 12.0), Aim(359.0, 10.0).corrected(2.0, 2.0))
+        assertEquals(Aim(245.0, -1.0), Aim(245.0, 0.5).corrected(0.0, -1.5))
     }
 
     @Test fun moonLabelsFollowPhaseQuadrants() {

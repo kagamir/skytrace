@@ -125,7 +125,23 @@ class SkySearchTest {
         assertEquals(hit.endMs, partial.endMs)
     }
 
-    @Test fun annualWindowsAreCompleteOrderedAndBoundedByTheHorizonOrCone() {
+    @Test fun summitTargetsRetainEntirelyNegativeSunAndMoonPassages() {
+        val summit = Site(25.0, 121.5, 1000.0)
+        for ((body, t) in listOf(
+            TargetBody.SUN to ms("2026-12-25T09:15:29Z"),
+            TargetBody.MOON to ms("2026-12-25T10:30:00Z")
+        )) {
+            val aim = SkySearch.position(body, summit, t)
+            assertTrue(aim.alt in -1.1..-0.9)
+            val hit = SkySearch.search(summit, aim, 0.5, t - 900_000, t + 900_000).single()
+            assertEquals(body, hit.body)
+            assertEquals(t, hit.timeMs)
+            assertEquals(aim, hit.position)
+            assertTrue(hit.startMs < t && t < hit.endMs)
+        }
+    }
+
+    @Test fun annualWindowsAreCompleteOrderedAndContinuousAcrossZeroAltitude() {
         val from = ms("2024-01-01T00:00:00Z")
         val until = ms("2025-01-01T00:00:00Z")
         val target = Aim(90.0, 0.0)
@@ -141,17 +157,20 @@ class SkySearchTest {
         val limit = cos(Math.toRadians(tolerance))
         fun inside(body: TargetBody, t: Long): Boolean {
             val p = SkySearch.position(body, fortWorth, t)
-            return p.alt >= 0 && cos(Math.toRadians(p.alt)) * sin(Math.toRadians(p.az)) >= limit
+            return cos(Math.toRadians(p.alt)) * sin(Math.toRadians(p.az)) >= limit
         }
         for (body in TargetBody.entries) {
             val events = hits.filter { it.body == body }
-            assertTrue(events.isNotEmpty())
+            assertTrue(events.any {
+                SkySearch.position(body, fortWorth, it.startMs).alt < 0 &&
+                    SkySearch.position(body, fortWorth, it.endMs).alt > 0
+            })
             assertTrue(events.zipWithNext().all { (a, b) -> a.endMs < b.startMs })
             for (hit in events) {
                 assertTrue(hit.timeMs in hit.startMs..hit.endMs)
                 assertTrue(inside(body, hit.startMs) && inside(body, hit.endMs))
                 assertTrue(!inside(body, hit.startMs - 1) && !inside(body, hit.endMs + 1))
-                assertTrue(hit.position.alt >= 0 && hit.errorDeg <= tolerance)
+                assertTrue(hit.errorDeg <= tolerance)
             }
             // Check each five-minute sample of a leap year against the returned windows.
             for (t in from..until step 300_000L) {
@@ -160,11 +179,13 @@ class SkySearchTest {
         }
     }
 
-    @Test fun impossibleTargetReturnsNoPassages() {
-        val hits = SkySearch.search(
-            Site(85.0, 0.0, 0.0), Aim(0.0, 90.0), 0.5, eclipse, eclipse + 86_400_000L
-        )
-        assertTrue(hits.isEmpty())
+    @Test fun zenithAndNadirAreAcceptedEvenWhenUnreachable() {
+        for (alt in listOf(-90.0, 90.0)) {
+            val hits = SkySearch.search(
+                Site(85.0, 0.0, 0.0), Aim(0.0, alt), 0.5, eclipse, eclipse + 86_400_000L
+            )
+            assertTrue(hits.isEmpty())
+        }
     }
 
     @Test fun interruptionStopsSearchAndPreservesInterruptFlag() {
@@ -186,8 +207,10 @@ class SkySearchTest {
                 SkySearch.search(fortWorth, Aim(0.0, 0.0), radius, eclipse, eclipse + 1000)
             }
         }
-        assertThrows(IllegalArgumentException::class.java) {
-            SkySearch.search(fortWorth, Aim(0.0, -0.1), 0.5, eclipse, eclipse + 1000)
+        for (alt in listOf(-90.1, 90.1, Double.NaN)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                SkySearch.search(fortWorth, Aim(0.0, alt), 0.5, eclipse, eclipse + 1000)
+            }
         }
     }
 }

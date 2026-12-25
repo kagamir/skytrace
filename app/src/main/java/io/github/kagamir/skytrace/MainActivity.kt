@@ -9,8 +9,8 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
+import androidx.camera.core.CameraInfo
+import androidx.camera.view.PreviewView
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -34,6 +34,9 @@ class MainActivity : ComponentActivity() {
     private var altOffset = 0.0
     private var camera: ProcessCameraProvider? = null
     private var cameraRequest = 0
+    private var activeCamera: CameraInfo? = null
+    private var selectedLens: String? = null
+    private val unavailableLenses = mutableSetOf<String>()
     private var onScreen = false
     private var activePlan: Plan? = null
     private val worker = Executors.newSingleThreadScheduledExecutor()
@@ -80,6 +83,7 @@ class MainActivity : ComponentActivity() {
         }, ::search)
         finder.preview.previewStreamState.observe(this) { finder.updateFocalLength() }
         if (state != null) {
+            selectedLens = state.getString("lens")
             finder.tolerance = state.getDouble("radius",0.5)
             azOffset = state.getDouble("azOffset")
             altOffset = state.getDouble("altOffset")
@@ -102,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         val out = outState
+        out.putString("lens", selectedLens)
         out.putDouble("radius",finder.tolerance)
         out.putDouble("azOffset",azOffset)
         out.putDouble("altOffset",altOffset)
@@ -140,7 +145,10 @@ class MainActivity : ComponentActivity() {
 
     private fun stopCamera() {
         cameraRequest++
-        finder.cameraInfo = null
+        activeCamera?.cameraState?.removeObservers(this)
+        activeCamera = null
+        finder.setLens(null)
+        finder.hideLenses()
         camera?.unbindAll()
         camera = null
         finder.preview.visibility = android.view.View.INVISIBLE
@@ -161,18 +169,72 @@ class MainActivity : ComponentActivity() {
                 try {
                     val service = provider.get()
                     camera = service
-                    finder.preview.visibility = android.view.View.VISIBLE
-                    val preview = Preview.Builder().build().apply {
-                        setSurfaceProvider(finder.preview.surfaceProvider)
-                    }
-                    finder.cameraInfo = service.bindToLifecycle(
-                        this, CameraSelector.DEFAULT_BACK_CAMERA, preview
-                    ).cameraInfo
+                    bindLens(service, ticket)
                 } catch (_: Exception) {
+                    stopCamera()
                     finder.cameraIssue("后摄不可用 · 点击重试")
                 }
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun bindLens(service: ProcessCameraProvider, ticket: Int) {
+        val catalog = RearLenses(service, unavailableLenses)
+        val options = catalog.choices
+        val choice = options.firstOrNull { it.key == selectedLens } ?: options.first { it.key == catalog.defaultKey }
+        selectedLens = choice.key
+        val isDefault = choice.key == catalog.defaultKey
+
+        fun failed() {
+            if (ticket != cameraRequest || isDestroyed) return
+            if (isDefault) {
+                stopCamera()
+                finder.cameraIssue("后摄不可用 · 点击重试")
+            } else {
+                unavailableLenses.add(choice.key)
+                selectedLens = null
+                Toast.makeText(this, "该镜头不可用，正在切回主摄", Toast.LENGTH_SHORT).show()
+                startCamera()
+            }
+        }
+
+        finder.preview.visibility = android.view.View.VISIBLE
+        finder.showLenses(options, choice) {
+            selectedLens = it.key
+            startCamera()
+        }
+        try {
+            val preview = catalog.preview(choice.lens, finder.preview.surfaceProvider)
+            val bound = service.bindToLifecycle(this, catalog.selector(choice.lens), preview)
+            activeCamera = bound.cameraInfo
+            val size = preview.resolutionInfo?.resolution
+            if (choice.zoom == 1f && (bound.cameraInfo.zoomState.value?.zoomRatio ?: 1f) == 1f) {
+                finder.setLens(choice, size)
+            } else {
+                val zoom = bound.cameraControl.setZoomRatio(choice.zoom)
+                zoom.addListener({
+                    if (ticket == cameraRequest && !isDestroyed) {
+                        try {
+                            zoom.get()
+                            finder.setLens(choice, size)
+                        } catch (_: Exception) {
+                            failed()
+                        }
+                    }
+                }, ContextCompat.getMainExecutor(this))
+            }
+            if (!isDefault) {
+                // Some camera HALs advertise a physical output but reject the preview session.
+                bound.cameraInfo.cameraState.observe(this) { state ->
+                    if (state.error != null) finder.post { failed() }
+                }
+                finder.postDelayed({
+                    if (finder.preview.previewStreamState.value != PreviewView.StreamState.STREAMING) failed()
+                }, 8_000L)
+            }
+        } catch (_: Exception) {
+            failed()
+        }
     }
 
     private fun currentPose() = reading?.pose?.let { it.copy(aim = it.aim.corrected(azOffset, altOffset)) }
@@ -241,7 +303,7 @@ class MainActivity : ComponentActivity() {
     private fun search() {
         val site = reading?.site ?: return
         val aim = currentAim() ?: return
-        if (aim.alt !in 0.0..90.0) return
+        if (aim.alt !in ALTITUDE_RANGE) return
         val plan = Plan(site, aim, finder.tolerance, System.currentTimeMillis(), ZoneId.systemDefault())
         if (fixed == null && (reading?.compassAccuracy ?: 0) <= 1) {
             AlertDialog.Builder(this).setTitle("方向精度较低")

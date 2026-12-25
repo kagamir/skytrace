@@ -2,13 +2,8 @@ package io.github.kagamir.skytrace
 
 import android.content.Context
 import android.graphics.Color
-import android.hardware.camera2.CameraCharacteristics
 import android.view.Gravity
-import android.view.View
 import android.widget.*
-import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
-import androidx.camera.core.CameraInfo
 import androidx.camera.view.PreviewView
 import kotlin.math.tan
 
@@ -27,11 +22,14 @@ internal class Finder(
         scaleType = PreviewView.ScaleType.FILL_CENTER
     }
     private val target = SightView(c)
-    var cameraInfo: CameraInfo? = null
-        set(value) {
-            field = value
-            updateFocalLength()
-        }
+    private val lensBar = ScrollView(c).apply {
+        background = c.box(GLASS, 28, BORDER)
+        visibility = GONE
+        isVerticalScrollBarEnabled = false
+        pad(4)
+    }
+    private var lens: LensChoice? = null
+    private var sensorFocalPx: Float? = null
     private val site = c.control("等待定位", manual)
     private val note = c.label("", 12, ICE)
     private val az = c.label("—", 23, WHITE, true)
@@ -87,6 +85,9 @@ internal class Finder(
             hint.gravity = Gravity.CENTER
             hint.pad(12, 6)
             addView(hint, LayoutParams(WRAP, WRAP, Gravity.CENTER).apply { topMargin = dp(62) })
+            addView(lensBar, LayoutParams(dp(56), WRAP, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = dp(12)
+            })
 
             val dock = stack().apply {
                 background = box(GLASS, 23, BORDER)
@@ -121,33 +122,55 @@ internal class Finder(
         }
     }
 
-    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
-    private fun CameraInfo.sensorFocalLength(): Float? {
-        val info = Camera2CameraInfo.from(this)
-        info.getCameraCharacteristic(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
-            ?.firstOrNull()?.takeIf { it.isFinite() && it > 0f }?.let { return it }
-        val mm = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-            ?.firstOrNull() ?: return null
-        val size = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
-        val pixels = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) ?: return null
-        return mm * pixels.width / size.width
+    fun showLenses(options: List<LensChoice>, selected: LensChoice, choose: (LensChoice) -> Unit) {
+        hideLenses()
+        if (options.size < 2) return
+        val buttons = context.stack()
+        for (option in options) {
+            val active = option == selected
+            val button = context.control(option.label) { if (!active) choose(option) }.apply {
+                isSelected = active
+                contentDescription = if (option.zoom == 1f) "后置镜头 ${option.label}" else option.label
+                pad(1)
+                textSize = if (option.zoom == 1f) 14f else 12f
+                background = context.box(if (active) AMBER else Color.TRANSPARENT, 24)
+                setTextColor(if (active) INK else WHITE)
+                if (active) typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
+            buttons.put(button, MATCH, context.dp(48))
+        }
+        lensBar.addView(buttons, MATCH, WRAP)
+        val rows = if (compact) 3 else 4
+        lensBar.layoutParams.height = context.dp(8 + 48 * minOf(options.size, rows))
+        lensBar.visibility = VISIBLE
+        lensBar.post { lensBar.scrollTo(0, context.dp(48) * (options.indexOf(selected) - rows / 2)) }
+    }
+
+    fun hideLenses() {
+        lensBar.visibility = GONE
+        lensBar.removeAllViews()
+    }
+
+    fun setLens(choice: LensChoice?, size: android.util.Size? = null) {
+        lens = choice
+        sensorFocalPx = choice?.sensorFocalPx(size?.width ?: 0, size?.height ?: 0)
+        updateFocalLength()
     }
 
     fun updateFocalLength() {
-        val camera = cameraInfo
+        val camera = lens
         if (camera == null || preview.previewStreamState.value != PreviewView.StreamState.STREAMING) {
             target.focalPixels = null
             return
         }
         // CameraX maps sensor pixels through the stream crop, display rotation and FILL_CENTER.
         val focal = runCatching {
-            val sensor = camera.sensorFocalLength() ?: return@runCatching null
-            val scale = camera.zoomState.value?.zoomRatio ?: 1f
-            preview.sensorToViewTransform?.mapRadius(sensor * scale)
+            val sensor = sensorFocalPx ?: return@runCatching null
+            preview.sensorToViewTransform?.mapRadius(sensor)
         }.getOrNull()
         // Approximate a 65° long-edge field of view if the device omits lens metadata.
         target.focalPixels = focal?.takeIf { it.isFinite() && it > 0f }
-            ?: (maxOf(preview.width, preview.height) / (2 * tan(Math.toRadians(32.5)))).toFloat()
+            ?: (maxOf(preview.width, preview.height) * camera.ratio / (2 * tan(Math.toRadians(32.5)))).toFloat()
     }
 
     fun showSky(sky: LiveSky?) {
@@ -181,7 +204,7 @@ internal class Finder(
         val location = data?.site
         val fixed = manualAim != null
         val direction = manualAim ?: location?.let { pose?.aim }
-        val ready = direction != null && direction.alt in 0.0..90.0 && location != null
+        val ready = direction != null && direction.alt in ALTITUDE_RANGE && location != null
         val via = data?.locationNote ?: "等待机位"
         val accuracy = data?.accuracyM?.let { "  ±${it.roundToIntSafe()} m" } ?: ""
         val status = if (location == null) via else "$via$accuracy"
@@ -193,8 +216,7 @@ internal class Finder(
         // Keep the middle of the live image clear for low-altitude markers.
         val info = when {
             fixed -> "手动角度 · 实景瞄准已暂停"
-            direction != null && direction.alt < 0 -> "向上抬起手机，目标需在地平线上方"
-            direction != null && direction.alt > 90 -> "仰角超出范围，请检查修正量"
+            direction != null && direction.alt !in ALTITUDE_RANGE -> "仰角超出范围，请检查修正量"
             !ready -> "对准目标，或点「手动」输入"
             else -> null
         }

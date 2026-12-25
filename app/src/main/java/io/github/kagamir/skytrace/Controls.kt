@@ -48,7 +48,7 @@ internal class Controls(private val activity: MainActivity) {
         val lon = field("经度（东正西负）", site?.lon?.dec(6))
         val height = field("高度（米）", site?.height?.dec(1) ?: "0")
         val az = field("方位角 0–360°", aim?.az?.dec(3))
-        val alt = field("仰角 0–90°", aim?.alt?.dec(3))
+        val alt = field("仰角（−90° 至 +90°）", aim?.alt?.dec(3))
         val body = stack().apply {
             pad(24, 8)
             put(label("拍摄机位  ·  WGS84", 13, AMBER, true))
@@ -65,7 +65,7 @@ internal class Controls(private val activity: MainActivity) {
             )
             val direction = if (az.text.isBlank() && alt.text.isBlank()) null else Aim(
                 (az.value(0.0..360.0) ?: return@form false) % 360,
-                alt.value(0.0..90.0) ?: return@form false
+                alt.value(ALTITUDE_RANGE) ?: return@form false
             )
             apply(position, direction)
             true
@@ -99,13 +99,14 @@ internal class Controls(private val activity: MainActivity) {
             pad(24, 8)
             put(label("01　站在实际拍摄位置", 16, AMBER, true))
             put(label("允许相机和精确定位，在室外等待卫星定位。点机位标签也可直接输入经纬度。", 14, WHITE), top = 6)
+            put(label("点取景框左侧的倍率切换后摄。金色为当前选择，1× 为主摄。标有「变焦」的选项由系统控制，可能使用数字裁剪。", 14, ICE), top = 6)
             put(label("02　对准想要的日月中心", 16, AMBER, true), top = 16)
-            put(label("浅蓝虚线表示仰角 0°。画面中的金色太阳和蓝色月亮标出当前中心，图标大小不代表实际视角。底部按方位角 / 仰角列出日月位置，仰角为负时只显示读数。", 14, ICE), top = 6)
+            put(label("浅蓝虚线表示仰角 0°。金色太阳和蓝色月亮标出当前中心，底部显示方位角 / 仰角。在山顶俯拍时，可直接瞄准虚线下方或手动输入负仰角。", 14, ICE), top = 6)
             put(label("将中央圆点放到塔尖上方，保持稳定。准星外圈仅辅助瞄准。点击搜索会锁定当时的机位与方向。请勿直接对准太阳。", 14), top = 6)
             put(label("03　选择允许偏差", 16, AMBER, true), top = 16)
             put(label("0.25° 约等于一个月亮的视半径。手机罗盘可能偏差数度，可以先扩大搜索范围，再用已知地标校正。", 14), top = 6)
             put(label("04　挑选拍摄时间", 16, AMBER, true), top = 16)
-            put(label("按手机时区显示未来一年内的所有经过，包括白天的月亮。月相图展示盈亏，实际倾角随时间和地点变化。近地平线折射、建筑和天气会影响可见性。", 14), top = 6)
+            put(label("按手机时区显示未来一年内的所有经过，包括负仰角和白天的月亮。月相图展示盈亏，实际倾角随时间和地点变化。标记和结果未考虑地球、地形或建筑遮挡，请现场确认能否看到。", 14), top = 6)
             put(label("机上计算，无网络权限。相机画面不保存。", 13, ICE), top = 16)
             put(label(assets.open("astronomy-license.txt").bufferedReader().use { it.readText() }, 11, SOFT), top = 18)
         }

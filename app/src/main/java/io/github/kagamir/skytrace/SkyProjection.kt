@@ -48,7 +48,7 @@ internal class SkyProjection(
     }
 
     fun marker(body: Aim): Point? {
-        if (body.alt !in 0.0..90.0 || cp < 0.0) return null
+        if (body.alt !in ALTITUDE_RANGE || cp < 0.0) return null
         val delta = Math.toRadians(body.az - az)
         val alt = Math.toRadians(body.alt)
         val forward = cos(alt) * cos(delta)

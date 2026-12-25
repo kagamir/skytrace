@@ -36,9 +36,26 @@ class SkyProjectionTest {
         assertTrue(rolled.marker(Aim(0.0, 18.0))!!.x > 0)
     }
 
-    @Test fun clipBelowHorizonBehindCameraAndOutsideCroppedPreview() {
+    @Test fun markersBelowZeroFollowTheReticleAndRoll() {
+        val low = Aim(245.0, -1.0)
+        val level = view(az = low.az)
+        assertEquals(offset(1.0), level.marker(low)!!.y.toDouble(), 1e-4)
+        val downhill = view(az = low.az, alt = low.alt)
+        assertEquals(0f, downhill.marker(low)!!.y, 1e-4f)
+        assertTrue(downhill.horizon()!!.start.y < 0)
+        val rolled = view(az = low.az, roll = 90.0)
+        assertEquals(-offset(1.0), rolled.marker(low)!!.x.toDouble(), 1e-4)
+        val nadir = view(alt = -90.0)
+        assertNull(nadir.horizon())
+        assertEquals(0f, nadir.marker(Aim(170.0, -90.0))!!.y, 1e-4f)
+    }
+
+    @Test fun clipInvalidAnglesBehindCameraAndOutsideCroppedPreview() {
         val p = view()
-        assertNull(p.marker(Aim(0.0, -0.01)))
+        assertNull(view(alt = -90.0).marker(Aim(0.0, -90.01)))
+        assertNull(view(alt = -95.0).marker(Aim(0.0, -89.0)))
+        assertNull(p.marker(Aim(0.0, -39.0)))
+        assertNull(p.marker(Aim(180.0, -1.0)))
         assertNull(p.marker(Aim(180.0, 0.0)))
         assertNull(p.marker(Aim(90.0, 0.0)))
         assertNull(p.marker(Aim(22.0, 0.0)))

@@ -24,7 +24,9 @@ enum class TargetBody { SUN, MOON }
 /** Latitude north, longitude east (degrees), height above sea level (metres). */
 data class Site(val lat: Double, val lon: Double, val height: Double)
 
-/** Degrees clockwise from true north and degrees above the apparent horizon. */
+internal val ALTITUDE_RANGE = -90.0..90.0
+
+/** Degrees clockwise from true north and signed degrees relative to the local horizontal. */
 data class Aim(val az: Double, val alt: Double)
 
 /**
@@ -75,7 +77,7 @@ object SkySearch {
     }
 
     /**
-     * Finds every above-horizon centre passage in [startMs, endMs], inclusive.
+     * Finds every centre passage in [startMs, endMs], regardless of visibility.
      * Run on a worker thread. Thread interruption cancels the scan, and progress
      * is reported on the caller thread as increasing integer percentages.
      */
@@ -88,7 +90,7 @@ object SkySearch {
         progress: (Int) -> Unit = {}
     ): List<Passage> {
         require(site.lat in -90.0..90.0 && site.lon in -180.0..180.0 && site.height.isFinite())
-        require(aim.az.isFinite() && aim.alt in 0.0..90.0)
+        require(aim.az.isFinite() && aim.alt in ALTITUDE_RANGE)
         require(tolerance.isFinite() && tolerance > 0.0 && tolerance <= 90.0)
         require(endMs > startMs)
 
@@ -133,27 +135,21 @@ object SkySearch {
             return Sample(ms, pos, separation(aim, pos))
         }
 
-        private fun Sample.inside() = error <= radius && pos.alt >= 0.0
-
         /**
          * If d(t) is angular distance to the target, the triangle inequality
          * bounds 2*d(t) between d(a)+d(b) +/- speed*(b-a) for every t in [a,b].
-         * This also holds for altitude. Skip impossible intervals, accept entire
-         * intervals known to be inside, and subdivide only ambiguous ones.
+         * Only angular distance determines membership, including across 0° altitude.
          * No fixed time step or lucky hit at a coarse sample is required.
          */
         fun scan(a: Sample, b: Sample) {
             val travel = (b.ms - a.ms) * MAX_SPEED
             val distances = a.error + b.error
             if (distances - travel > 2 * radius) return
-            val altitudes = a.pos.alt + b.pos.alt
-            if (altitudes + travel < 0) return
-
-            if (distances + travel <= 2 * radius && (aim.alt >= radius || altitudes >= travel)) {
+            if (distances + travel <= 2 * radius) {
                 append(a, b)
             } else if (b.ms - a.ms <= 1) {
-                if (a.inside()) append(a, a)
-                if (b.inside()) append(b, b)
+                if (a.error <= radius) append(a, a)
+                if (b.error <= radius) append(b, b)
             } else {
                 val m = sample(a.ms + (b.ms - a.ms) / 2)
                 scan(a, m)
@@ -171,7 +167,7 @@ object SkySearch {
         }
 
         // Golden-section minimization on the short, continuous passage.
-        // Include both endpoints for passages clipped by the horizon or time range.
+        // Include both endpoints for passages clipped by the requested time range.
         private fun closest(window: Window): Sample {
             var lo = window.first.ms
             var hi = window.last.ms
