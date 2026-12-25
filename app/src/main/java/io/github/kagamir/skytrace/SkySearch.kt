@@ -14,7 +14,6 @@ import java.util.concurrent.CancellationException
 import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -88,11 +87,25 @@ object SkySearch {
         startMs: Long,
         endMs: Long,
         progress: (Int) -> Unit = {}
+    ): List<Passage> = searchPage(site, aim, tolerance, startMs..endMs, startMs..endMs, progress)
+
+    /** A page owns each passage whose first in-range millisecond falls on it. */
+    internal fun searchPage(
+        site: Site,
+        aim: Aim,
+        tolerance: Double,
+        page: LongRange,
+        span: LongRange,
+        progress: (Int) -> Unit = {}
     ): List<Passage> {
         require(site.lat in -90.0..90.0 && site.lon in -180.0..180.0 && site.height.isFinite())
         require(aim.az.isFinite() && aim.alt in ALTITUDE_RANGE)
         require(tolerance.isFinite() && tolerance > 0.0 && tolerance <= 90.0)
-        require(endMs > startMs)
+        require(page.first in span && page.last in span && page.last > page.first)
+
+        // One extra sample distinguishes a continuation from entry exactly on the boundary.
+        val startMs = if (page.first == span.first) page.first else page.first - 1
+        val endMs = page.last
 
         val results = mutableListOf<Passage>()
         val observer = site.observer()
@@ -111,7 +124,7 @@ object SkySearch {
                     reported = percent
                 }
             }
-            track.finish(results)
+            track.finish(results, page, span.last)
         }
         results.sortBy { it.timeMs }
         progress(100)
@@ -196,8 +209,21 @@ object SkySearch {
             return best
         }
 
-        fun finish(results: MutableList<Passage>) {
+        fun finish(results: MutableList<Passage>, page: LongRange, limit: Long) {
+            // Complete a passage crossing the page edge before reporting its closest time.
+            // The extra scan may see another passage, which belongs to the following page.
+            val tail = windows.lastOrNull() ?: return
+            if (tail.first.ms in page && tail.last.ms == page.last) {
+                var left = tail.last
+                while (left.ms < limit) {
+                    val right = sample(minOf(left.ms + 6 * HOUR, limit))
+                    scan(left, right)
+                    if (tail.last.ms < right.ms) break
+                    left = right
+                }
+            }
             for (window in windows) {
+                if (window.first.ms !in page) continue
                 val best = closest(window)
                 val t = Time.fromMillisecondsSince1970(best.ms)
                 val sunlight = if (body == TargetBody.SUN) best.pos else apparent(TargetBody.SUN, observer, t)

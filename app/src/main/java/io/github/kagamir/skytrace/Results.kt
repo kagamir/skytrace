@@ -5,19 +5,26 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.view.isVisible
 
 internal class Results(
     c: Context,
     private val plan: Plan,
-    private val all: List<Passage>,
     back: () -> Unit,
-    adjust: () -> Unit
+    private val preview: (Passage) -> Unit,
+    adjust: () -> Unit,
+    private val loadYear: (Results, Int) -> Unit
 ) : LinearLayout(c) {
+    private val all = mutableListOf<Passage>()
+    private var loadedYears = 0
+    private var loading = false
+    private val status = c.label("", 12, ICE)
+    private val retry = c.control("计算失败，点此重试") { loadNext() }
     private val chips = mutableListOf<Button>()
     private val empty = c.label("", 15, SOFT)
     private val adapter = Events()
@@ -44,8 +51,7 @@ internal class Results(
             val filters = row().apply {
                 pad(14,6)
                 listOf(null,TargetBody.SUN,TargetBody.MOON).forEachIndexed { i, b ->
-                    val n = all.count { b == null || it.body == b }
-                    val chip = control("${listOf("全部","太阳","月亮")[i]} $n") {
+                    val chip = control("") {
                         body = b
                         phase = -1
                         refresh()
@@ -61,14 +67,27 @@ internal class Results(
                 isHorizontalScrollBarEnabled = false
                 addView(filters)
             })
-            put(label("按最接近准星的时刻排序  ·  点开查看进出时间",12, SOFT).apply { pad(20,4) })
+            put(status.apply { pad(20, 4) })
+            put(retry.apply { isVisible = false }, WRAP)
             list.apply {
-                divider = ColorDrawable(Color.TRANSPARENT)
+                divider = Color.TRANSPARENT.toDrawable()
                 dividerHeight = dp(8)
                 clipToPadding = false
                 pad(14,8)
                 adapter = this@Results.adapter
                 setOnItemClickListener { _, _, index, _ -> showDetail(this@Results.adapter.getItem(index)) }
+                setOnScrollListener(object : AbsListView.OnScrollListener {
+                    override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
+
+                    override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                        if (!loading && loadedYears < Plan.YEARS && visible > 0 && first + visible >= total - 2 &&
+                            (first > 0 || !view.canScrollVertically(1))) {
+                            // Defer until ListView has finished measuring and laying out its rows.
+                            val year = loadedYears
+                            post { if (year == loadedYears && !retry.isVisible) loadNext() }
+                        }
+                    }
+                })
             }
             empty.apply { gravity = Gravity.CENTER; pad(24) }
             put(empty, MATCH, 0, 1f)
@@ -76,6 +95,37 @@ internal class Results(
             list.emptyView = empty
         }
         refresh()
+    }
+
+    fun loadNext() {
+        if (loading || loadedYears == Plan.YEARS || parent == null) return
+        loading = true
+        retry.isVisible = false
+        if (adapter.isEmpty) empty.setText(R.string.search_empty_loading)
+        progress(0)
+        loadYear(this, loadedYears + 1)
+    }
+
+    fun progress(percent: Int) {
+        status.text = context.getString(R.string.search_progress, loadedYears + 1, Plan.YEARS, percent)
+    }
+
+    fun appendPage(hits: List<Passage>) {
+        all.addAll(hits)
+        // A passage that entered just before the boundary can peak after a different body enters.
+        all.sortBy { it.timeMs }
+        loadedYears++
+        loading = false
+        status.text = if (loadedYears == Plan.YEARS) context.getString(R.string.search_finished)
+            else context.getString(R.string.search_more, loadedYears, Plan.YEARS)
+        refresh(reset = false)
+    }
+
+    fun loadFailed() {
+        loading = false
+        status.text = context.getString(R.string.search_loaded, loadedYears, Plan.YEARS)
+        retry.isVisible = true
+        if (adapter.isEmpty) empty.text = ""
     }
 
     private fun choosePhase() {
@@ -89,19 +139,28 @@ internal class Results(
             }.show()
     }
 
-    private fun refresh() {
+    private fun refresh(reset: Boolean = true) {
+        val suns = all.count { it.body == TargetBody.SUN }
+        chips[0].text = context.getString(R.string.count_all, all.size)
+        chips[1].text = context.getString(R.string.count_sun, suns)
+        chips[2].text = context.getString(R.string.count_moon, all.size - suns)
         chips.forEachIndexed { idx, chip -> chip.selectColor(idx == (body?.ordinal?.plus(1) ?: 0)) }
         phaseFilter.text = if (phase < 0) "全部月相 ▾" else phaseLabel(phase * 45.0) + " ▾"
         phaseFilter.selectColor(phase >= 0)
-        empty.text = if (all.isEmpty()) {
-            "未来一年没有日月中心经过该范围\n\n点「调整」更改目标角度，或回到取景界面放宽半径。"
-        } else "没有符合筛选条件的时刻\n\n试试「全部」或其他月相。"
+        empty.text = when {
+            retry.isVisible -> ""
+            loadedYears < Plan.YEARS -> context.getString(R.string.search_empty_loading)
+            all.isEmpty() -> "未来十年没有日月中心经过该范围\n\n点「调整」更改目标角度，或回到取景界面放宽半径。"
+            else -> "没有符合筛选条件的时刻\n\n试试「全部」或其他月相。"
+        }
         adapter.items = all.filter {
             (body == null || it.body == body) &&
                 (phase < 0 || phaseLabel(it.phaseDeg) == phaseLabel(phase * 45.0))
         }
         adapter.notifyDataSetChanged()
-        list.setSelection(0)
+        if (reset) list.setSelection(0)
+        // An empty filtered page has no scroll events. Keep searching until there is something to show.
+        if (adapter.isEmpty && !retry.isVisible) loadNext()
     }
 
     private fun showDetail(item: Passage) {
@@ -114,7 +173,9 @@ internal class Results(
                     ?.setPrimaryClip(ClipData.newPlainText("逐曜拍摄计划", "$title\n$info"))
                 Toast.makeText(context,"已复制", Toast.LENGTH_SHORT).show()
             }
-            .setPositiveButton("关闭",null).show()
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("取景框预览") { _, _ -> preview(item) }
+            .show()
     }
 
     private inner class Events : BaseAdapter() {

@@ -33,6 +33,23 @@ class TimelineTest {
         assertNotEquals(sky.moon, current.moon)
     }
 
+    @Test fun resultPreviewKeepsClosestInstantWhenScrubbingAcrossMidnight() {
+        val site = Site(25.0, 121.5, 50.0)
+        val plan = Plan(site, SkySearch.position(TargetBody.MOON, site, now), 0.5, now - 600_000, zone)
+        val hit = SkySearch.search(site, plan.aim, plan.radius, plan.start, now + 600_000)
+            .single { it.body == TargetBody.MOON }
+        val preview = Timeline(hit.timeMs, plan.start, plan.zone)
+        assertEquals("预览  2026-12-31 23:50:39", preview.caption)
+        assertEquals(now, preview.shifted(0f))
+        assertEquals(39_123f / 60_000f, preview.minuteFraction, 1e-6f)
+        val sky = LiveSky.at(site, preview.timeMs)
+        assertEquals(hit.position, sky.moon)
+        assertEquals(hit.sunAlt, sky.sun.alt, 0.0)
+        val later = Timeline(preview.shifted(10f), plan.start, zone)
+        assertEquals("预览  2027-01-01 00:00:39", later.caption)
+        assertEquals(now, later.shifted(-10f))
+    }
+
     @Test fun tickMarksAlignToLocalQuarterHours() {
         val ruler = Timeline(null, now, ZoneId.of("Asia/Kathmandu"))
         val ticks = mutableListOf<Triple<Int, Int, Int>>()

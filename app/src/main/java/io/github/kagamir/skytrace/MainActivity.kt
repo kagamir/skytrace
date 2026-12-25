@@ -4,7 +4,6 @@ import android.Manifest.permission.*
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.view.Gravity
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
@@ -47,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var liveSite: Site? = null
     private var liveTask: Future<*>? = null
     private var previewMs: Long? = null
+    private var previewPlan: Plan? = null
     private var skyRequest = 0
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -86,7 +86,12 @@ class MainActivity : ComponentActivity() {
             startCamera()
             render()
         }, ::search)
-        finder.onTimeChanged = { time -> watchSky(liveSite, time) }
+        finder.onTimeChanged = { time ->
+            if (time == null && previewPlan != null) {
+                watchSky(null, null)
+                useSite()
+            } else watchSky(liveSite, time)
+        }
         finder.preview.previewStreamState.observe(this) { finder.updateFocalLength() }
         if (state != null) {
             if (state.containsKey("previewMs")) previewMs = state.getLong("previewMs")
@@ -97,16 +102,15 @@ class MainActivity : ComponentActivity() {
             altOffset = state.getDouble("altOffset")
             state.getDoubleArray("manualSite")?.let { manualSite = Site(it[0],it[1],it[2]) }
             state.getDoubleArray("fixed")?.let { fixed = Aim(it[0],it[1]) }
-            field.setManualSite(manualSite)
+            useSite(state.getBundle("previewPlan")?.readPlan())
         }
         root.addView(finder, MATCH, MATCH)
         onBackPressedDispatcher.addCallback(this) {
             if (activePlan != null) showFinder() else if (!finder.closeRadius()) finish()
         }
-        val savedPlan = state?.getDoubleArray("plan")
+        val savedPlan = state?.readPlan()
         if (savedPlan != null) {
-            begin(Plan(Site(savedPlan[0],savedPlan[1],savedPlan[2]), Aim(savedPlan[3],savedPlan[4]),
-                finder.tolerance, state.getLong("start"), ZoneId.of(state.getString("zone")!!)))
+            begin(savedPlan)
         } else if (state == null && (!allowed(CAMERA) || !allowed(ACCESS_FINE_LOCATION))) {
             permissions.launch(arrayOf(CAMERA, ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION))
         }
@@ -122,12 +126,19 @@ class MainActivity : ComponentActivity() {
         out.putDouble("altOffset",altOffset)
         manualSite?.let { out.putDoubleArray("manualSite",doubleArrayOf(it.lat,it.lon,it.height)) }
         fixed?.let { out.putDoubleArray("fixed",doubleArrayOf(it.az,it.alt)) }
-        activePlan?.let {
-            out.putDoubleArray("plan",doubleArrayOf(it.site.lat,it.site.lon,it.site.height,it.aim.az,it.aim.alt))
-            out.putLong("start",it.start)
-            out.putString("zone",it.zone.id)
-        }
+        activePlan?.let { out.savePlan(it) }
+        previewPlan?.let { out.putBundle("previewPlan", Bundle().apply { savePlan(it) }) }
         super.onSaveInstanceState(out)
+    }
+
+    private fun Bundle.savePlan(plan: Plan) {
+        putDoubleArray("plan", doubleArrayOf(plan.site.lat, plan.site.lon, plan.site.height, plan.aim.az, plan.aim.alt))
+        putLong("start", plan.start)
+        putString("zone", plan.zone.id)
+    }
+
+    private fun Bundle.readPlan(): Plan? = getDoubleArray("plan")?.let {
+        Plan(Site(it[0], it[1], it[2]), Aim(it[3], it[4]), finder.tolerance, getLong("start"), ZoneId.of(getString("zone")!!))
     }
 
     override fun onStart() {
@@ -290,7 +301,7 @@ class MainActivity : ComponentActivity() {
             finder.showSky(null)
             return
         }
-        finder.showTime(selection)
+        finder.showTime(selection, zone = previewPlan?.zone ?: ZoneId.systemDefault())
         val update = Runnable {
             val time = selection ?: System.currentTimeMillis()
             val sky = try {
@@ -310,11 +321,25 @@ class MainActivity : ComponentActivity() {
             else worker.submit(update)
     }
 
+    // Keep the search location and time zone while scrubbing, without changing the user's GPS/manual choice.
+    private fun useSite(plan: Plan? = null) {
+        previewPlan = plan
+        field.setFixedSite(plan?.site ?: manualSite, fromSearch = plan != null)
+    }
+
+    private fun previewResult(plan: Plan, item: Passage) {
+        if (activePlan !== plan || isDestroyed) return
+        fixed = null
+        previewMs = item.timeMs
+        useSite(plan)
+        showFinder()
+    }
+
     private fun edit(plan: Plan? = null) {
         controls.manual(plan?.site ?: reading?.site, plan?.aim ?: fixed, {
             manualSite = null
             fixed = null
-            field.setManualSite(null)
+            useSite()
             showFinder()
             if (!allowed(ACCESS_FINE_LOCATION)) {
                 permissions.launch(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION))
@@ -322,7 +347,7 @@ class MainActivity : ComponentActivity() {
         }) { site, aim ->
             manualSite = site
             fixed = aim
-            field.setManualSite(site)
+            useSite()
             showFinder()
         }
     }
@@ -361,41 +386,28 @@ class MainActivity : ComponentActivity() {
         watchSky(null)
         stopCamera()
         root.removeAllViews()
-        val bar = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal)
-        val percent = label("0%", 30, AMBER, true)
-        root.addView(stack().apply {
-            gravity = Gravity.CENTER
-            pad(32)
-            put(percent, WRAP)
-            put(label("正在离线计算未来一年的日月轨迹", 16), WRAP, top = 16)
-            put(bar, top = 18)
-            put(control("取消", ::showFinder), WRAP, top = 18)
-        },MATCH,MATCH)
+        val results = Results(this, plan, ::showFinder,
+            preview = { previewResult(plan, it) }, adjust = { edit(plan) },
+            loadYear = { view, year -> loadYear(plan, view, year) })
+        root.addView(results, MATCH, MATCH)
+        results.loadNext()
+    }
+
+    private fun loadYear(plan: Plan, results: Results, year: Int) {
+        fun current() = activePlan === plan && !isDestroyed && results.parent === root
+        if (!current()) return
         task = worker.submit {
             try {
-                val hits = SkySearch.search(plan.site,plan.aim,plan.radius,plan.start,plan.end) { progress ->
-                    runOnUiThread {
-                        if (activePlan === plan && !isDestroyed) {
-                            bar.progress = progress
-                            percent.text = "$progress%"
-                        }
+                val hits = plan.searchYear(year) { progress ->
+                    if (progress % 5 == 0) runOnUiThread {
+                        if (current()) results.progress(progress)
                     }
                 }
-                runOnUiThread {
-                    if (activePlan === plan && !isDestroyed) {
-                        root.removeAllViews()
-                        root.addView(Results(this,plan,hits,::showFinder) { edit(plan) }, MATCH, MATCH)
-                    }
-                }
+                runOnUiThread { if (current()) results.appendPage(hits) }
             } catch (_: CancellationException) {
                 // Back or rotation discarded this request.
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (activePlan === plan && !isDestroyed) {
-                        showFinder()
-                        Toast.makeText(this, "计算失败，请检查机位和角度", Toast.LENGTH_LONG).show()
-                    }
-                }
+            } catch (_: Exception) {
+                runOnUiThread { if (current()) results.loadFailed() }
             }
         }
     }

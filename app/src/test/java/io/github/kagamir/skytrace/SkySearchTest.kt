@@ -87,6 +87,22 @@ class SkySearchTest {
         }
     }
 
+    @Test fun pageSplitsAtEntryPeakOrExitMatchOneContinuousScanForBothBodies() {
+        val target = Aim(186.2, 64.7)
+        val span = eclipse - 300_000..eclipse + 300_000
+        val expected = SkySearch.search(fortWorth, target, 0.1, span.first, span.last)
+        assertEquals(2, expected.size)
+        fun page(range: LongRange) = SkySearch.searchPage(fortWorth, target, 0.1, range, span)
+        for (hit in expected) {
+            for (split in listOf(hit.startMs, hit.startMs + 1, hit.timeMs, hit.endMs, hit.endMs + 1)) {
+                val first = page(span.first until split)
+                val second = page(split..span.last)
+                assertEquals(expected.filter { it.startMs < split }, first)
+                assertEquals(expected.filter { it.startMs >= split }, second)
+            }
+        }
+    }
+
     @Test fun phaseConventionAndIlluminatedFraction() {
         // USNO primary phase times for December 2024. Pick longitudes with the Moon up.
         for ((date, lon, phase) in listOf(

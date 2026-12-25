@@ -33,8 +33,8 @@ internal class TimeRuler(context: Context) : View(context) {
         contentDescription = "日月时间轴，${timeline.caption}"
     }
 
-    fun show(previewMs: Long?, nowMs: Long) {
-        val next = Timeline(previewMs, nowMs, ZoneId.systemDefault())
+    fun show(previewMs: Long?, nowMs: Long, zone: ZoneId) {
+        val next = Timeline(previewMs, nowMs, zone)
         if (next.caption == timeline.caption && next.previewMs == timeline.previewMs) return
         timeline = next
         contentDescription = "日月时间轴，${next.caption}"
@@ -48,13 +48,15 @@ internal class TimeRuler(context: Context) : View(context) {
         ink.color = accent
         ink.textSize = 13f * unit
         ink.typeface = Typeface.DEFAULT_BOLD
+        val captionWidth = ink.measureText(timeline.caption)
+        if (captionWidth > width) ink.textSize *= width / captionWidth
         canvas.drawText(timeline.caption, mid, 13f * unit, ink)
         ink.typeface = Typeface.DEFAULT
         ink.textSize = 10f * unit
         ink.strokeWidth = unit
         val halfLabel = ink.measureText(hours[0]) / 2
         timeline.forEachTick((mid / unit).toInt()) { offset, hour, minute ->
-            val x = mid + offset * unit
+            val x = mid + (offset - timeline.minuteFraction) * unit
             ink.color = if (minute == 0) ICE else SOFT
             val length = when (minute) { 0 -> 10f; 30 -> 7f; else -> 4f }
             canvas.drawLine(x, (30f - length) * unit, x, 30f * unit, ink)

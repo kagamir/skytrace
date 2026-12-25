@@ -2,4 +2,12 @@
     <string name="radius_button">半径 %1$s°</string>
     <string name="radius_value">中心偏差 %1$s°</string>
     <string name="radius_range">%1$s° – %2$s°</string>
+    <string name="search_progress">正在搜索第 %1$d/%2$d 年　·　%3$d%%</string>
+    <string name="search_loaded">已查 %1$d/%2$d 年</string>
+    <string name="search_more">已查 %1$d/%2$d 年　·　上滑加载更多　·　点开预览</string>
+    <string name="search_finished">已查完十年　·　点开查看详情或预览</string>
+    <string name="search_empty_loading">正在离线查找符合条件的时刻…</string>
+    <string name="count_all">全部 %1$d</string>
+    <string name="count_sun">太阳 %1$d</string>
+    <string name="count_moon">月亮 %1$d</string>
 </resources>

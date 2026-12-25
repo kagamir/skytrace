@@ -129,7 +129,8 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
         emit()
     }
 
-    private var manual: Site? = null
+    private var fixedSite: Site? = null
+    private var fromSearch = false
     private var fix: Location? = null
     private var site: Site? = null
     private var declination: Double? = null
@@ -198,7 +199,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
 
     private val gps = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            if (!running || manual != null || location.latitude !in -90.0..90.0 ||
+            if (!running || fixedSite != null || location.latitude !in -90.0..90.0 ||
                 location.longitude !in -180.0..180.0 || ageMs(location) > MAX_FIX_AGE_MS
             ) return
             if ((fix?.elapsedRealtimeNanos ?: 0L) > location.elapsedRealtimeNanos) return
@@ -214,7 +215,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
         }
 
         override fun onProviderDisabled(provider: String) {
-            if (manual != null) return
+            if (fixedSite != null) return
             gpsNote = "请开启系统定位"
             fix = null
             setSite(null)
@@ -249,8 +250,8 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
     private fun startGps() {
         stopGps()
         fix = null
-        setSite(manual)
-        if (manual != null) return
+        setSite(fixedSite)
+        if (fixedSite != null) return
         precise = app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
         if (!precise && app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) !=
@@ -290,7 +291,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
         }
         val accuracy = fix?.takeIf { it.hasAccuracy() }?.accuracy
         val locationNote = when {
-            manual != null -> "手动机位"
+            fixedSite != null -> if (fromSearch) "搜索机位" else "手动机位"
             fix == null -> gpsNote
             age >= 120_000L -> "旧定位 · ${age / 60_000} 分钟前"
             !precise || accuracy == null || accuracy > 50f -> "大致位置"
@@ -340,8 +341,9 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
         emit()
     }
 
-    fun setManualSite(site: Site?) {
-        manual = site
+    fun setFixedSite(site: Site?, fromSearch: Boolean) {
+        fixedSite = site
+        this.fromSearch = fromSearch
         refresh()
     }
 

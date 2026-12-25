@@ -13,7 +13,24 @@ data class Plan(
     val start: Long,
     val zone: ZoneId
 ) {
-    val end: Long = Instant.ofEpochMilli(start).atZone(zone).plusYears(1).toInstant().toEpochMilli()
+    companion object {
+        const val YEARS = 10
+    }
+
+    val end: Long = endOfYear(YEARS)
+
+    // Calculate every anniversary from the original date so February 29 returns in leap years.
+    fun endOfYear(year: Int): Long {
+        require(year in 0..YEARS)
+        return Instant.ofEpochMilli(start).atZone(zone).plusYears(year.toLong()).toInstant().toEpochMilli()
+    }
+
+    fun searchYear(year: Int, progress: (Int) -> Unit = {}): List<Passage> {
+        require(year in 1..YEARS)
+        val first = endOfYear(year - 1)
+        val last = if (year == YEARS) end else endOfYear(year) - 1
+        return SkySearch.searchPage(site, aim, radius, first..last, start..end, progress)
+    }
 
     fun format(ms: Long, pattern: String): String =
         DateTimeFormatter.ofPattern(pattern, Locale.CHINA).withZone(zone).format(Instant.ofEpochMilli(ms))

@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.widget.*
 import androidx.camera.view.PreviewView
 import androidx.core.view.isVisible
+import java.time.ZoneId
 
 private const val LENS_ROW_DP = 26
 private const val LENS_INSET_DP = 8
@@ -73,7 +74,7 @@ internal class Finder(
         put(sun, 0, WRAP, 1f)
         put(moon, 0, WRAP, 1f, left = 6)
     }
-    private val run = c.control("锁定准星并搜索一年", search)
+    private val run = c.control("锁定准星并搜索十年", search)
     private val resume = c.control("回到实景", clearAim)
     private val cameraButton = c.control("", requestCamera)
     private val hint = c.label("", 13, WHITE)
@@ -233,8 +234,8 @@ internal class Finder(
             ?: estimatedFocal(maxOf(preview.width, preview.height), camera.ratio)
     }
 
-    fun showTime(previewMs: Long?, nowMs: Long = System.currentTimeMillis()) {
-        ruler.show(previewMs, nowMs)
+    fun showTime(previewMs: Long?, nowMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()) {
+        ruler.show(previewMs, nowMs, zone)
         val previewing = previewMs != null
         if (nowButton.isEnabled == previewing) return
         nowButton.isEnabled = previewing
@@ -386,8 +387,8 @@ internal class Finder(
         run.alpha = if (ready) 1f else .55f
         val action = when {
             location == null -> "缺少定位数据"
-            fixed -> "搜索未来一年"
-            else -> "锁定准星并搜索一年"
+            fixed -> "搜索未来十年"
+            else -> "锁定准星并搜索十年"
         }
         if (run.text != action) run.text = action
     }

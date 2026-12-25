@@ -12,12 +12,19 @@ class PlanTest {
         beijing, aim, 0.5, Instant.parse(utc).toEpochMilli(), ZoneId.of(zone)
     )
 
-    @Test fun endUsesCalendarYearAndDisplayUsesSnapshotZone() {
+    @Test fun pagesUseTenCalendarYearsInTheSnapshotZone() {
         val leap = plan("2023-03-01T00:00:00Z", "Asia/Shanghai")
-        assertEquals("2024-03-01 08:00", leap.format(leap.end, "yyyy-MM-dd HH:mm"))
-        assertEquals(366L * 86400000, leap.end - leap.start)
+        assertEquals(10, Plan.YEARS)
+        assertEquals(leap.start, leap.endOfYear(0))
+        assertEquals("2024-03-01 08:00", leap.format(leap.endOfYear(1), "yyyy-MM-dd HH:mm"))
+        assertEquals(366L * 86400000, leap.endOfYear(1) - leap.start)
+        assertEquals("2033-03-01 08:00", leap.format(leap.end, "yyyy-MM-dd HH:mm"))
         val feb = plan("2024-02-29T05:17:00Z", "America/New_York")
-        assertEquals("2025-02-28 00:17", feb.format(feb.end, "yyyy-MM-dd HH:mm"))
+        assertEquals("2025-02-28 00:17", feb.format(feb.endOfYear(1), "yyyy-MM-dd HH:mm"))
+        assertEquals("2028-02-29 00:17", feb.format(feb.endOfYear(4), "yyyy-MM-dd HH:mm"))
+        assertEquals("2034-02-28 00:17", feb.format(feb.end, "yyyy-MM-dd HH:mm"))
+        assertThrows(IllegalArgumentException::class.java) { leap.searchYear(0) }
+        assertThrows(IllegalArgumentException::class.java) { leap.searchYear(11) }
     }
 
     @Test fun trimWrapsNorthInEitherDirection() {
@@ -36,7 +43,7 @@ class PlanTest {
 
     @Test fun exampleFindsDayAndNightPassagesWithMatchingDetails() {
         val p = plan("2026-12-24T16:00:00Z", "Asia/Shanghai")
-        val hits = SkySearch.search(p.site, p.aim, p.radius, p.start, p.end)
+        val hits = p.searchYear(1)
         assertEquals(6, hits.count { it.body == TargetBody.SUN })
         val moon = hits.filter { it.body == TargetBody.MOON }
         assertEquals(3, moon.size)
@@ -44,5 +51,39 @@ class PlanTest {
         assertEquals("夜间", moon[1].light())
         assertEquals("2027-05-31 02:18", p.format(moon[1].timeMs,"yyyy-MM-dd HH:mm"))
         assertTrue(moon[1].details(p).contains("残月  29.1%"))
+    }
+
+    @Test fun allTenPagesMatchOneContinuousSearch() {
+        val p = plan("2026-12-24T16:00:00Z", "Asia/Shanghai")
+        val paged = (1..Plan.YEARS).flatMap { p.searchYear(it) }.sortedBy { it.timeMs }
+        assertEquals(52, paged.count { it.body == TargetBody.SUN })
+        assertEquals(50, paged.count { it.body == TargetBody.MOON })
+        assertEquals(SkySearch.search(p.site, p.aim, p.radius, p.start, p.end), paged)
+    }
+
+    @Test fun nextYearDoesNotRepeatAPassageWhoseClosestTimeIsAfterTheAnniversary() {
+        val p = plan("2026-12-24T16:00:00Z", "Asia/Shanghai")
+        val boundary = p.endOfYear(1)
+        val closest = boundary + 30_123L
+        val target = p.copy(aim = SkySearch.position(TargetBody.MOON, p.site, closest))
+        val expected = SkySearch.search(p.site, target.aim, target.radius,
+            boundary - 600_000, boundary + 600_000).single { it.body == TargetBody.MOON }
+        assertTrue(expected.startMs < boundary && expected.endMs > boundary)
+        assertEquals(closest, expected.timeMs)
+        val first = target.searchYear(1)
+        val second = target.searchYear(2)
+        assertEquals(expected, first.single { it.body == TargetBody.MOON && it.endMs >= boundary })
+        assertTrue(second.all { it.startMs > boundary })
+        assertEquals(first, SkySearch.search(p.site, target.aim, target.radius, p.start, expected.endMs))
+    }
+
+    @Test fun tenthYearIncludesTheFinalInstantAndClipsThePassageThere() {
+        val p = plan("2026-12-24T16:00:00Z", "Asia/Shanghai")
+        val target = p.copy(aim = SkySearch.position(TargetBody.SUN, p.site, p.end))
+        val last = target.searchYear(10)
+        assertTrue(last.all { it.startMs >= p.endOfYear(9) && it.endMs <= p.end })
+        val sun = last.single { it.body == TargetBody.SUN && it.timeMs == p.end }
+        assertEquals(p.end, sun.endMs)
+        assertTrue(sun.startMs < sun.timeMs)
     }
 }
