@@ -3,6 +3,17 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// CI passes the release tag without its leading "v".
+def appVersion = providers.gradleProperty('skytraceVersion').getOrElse('0.0.1')
+if (!(appVersion ==~ /(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,2})){2}/)) {
+    throw new GradleException("Expected a numeric major.minor.patch release version")
+}
+def (major, minor, patch) = appVersion.tokenize('.').collect { it.toInteger() }
+if (major > 2099 || appVersion == '0.0.0') {
+    throw new GradleException("Version out of Android versionCode range")
+}
+def appVersionCode = major * 1_000_000 + minor * 1_000 + patch
+
 android {
     namespace 'io.github.kagamir.skytrace'
     compileSdk 35
@@ -11,8 +22,14 @@ android {
         applicationId 'io.github.kagamir.skytrace'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode appVersionCode
+        versionName appVersion
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            versionNameSuffix '-debug'
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

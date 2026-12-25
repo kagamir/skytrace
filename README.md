@@ -46,7 +46,17 @@
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-GitHub Actions 对主分支和拉取请求执行测试、静态检查和调试构建。工作流只上传调试 APK 作为构建产物，不发布正式版本。不同机器生成的调试签名可能不同。
+普通提交和拉取请求触发调试构建。调试版包名带 `.debug` 后缀，可以与正式版共存。早期分发的 `0.1.0` 调试包与正式版包名相同、签名不同，需要先卸载一次。
+
+## 下载与自动发布
+
+从 [Releases](https://github.com/kagamir/skytrace/releases) 下载 `SkyTrace-vX.Y.Z.apk`。同名的 `.sha256` 文件可用于校验下载，安装时无需下载它。
+
+维护者可在 [Android Release](https://github.com/kagamir/skytrace/actions/workflows/release.yml) 选择 `main`，点 **Run workflow** 并输入版本标签（如 `v0.0.1`）。也可直接推送版本标签。工作流在测试、静态检查、构建和正式签名通过后创建 Release，上传 APK 和校验文件，随后重新下载校验。直接在 GitHub 网页发布对应标签的 Release 也会触发构建并补齐附件。重复运行不会覆盖已上传的 APK。
+
+版本标签使用 `v主版本.次版本.修订号`，三段分别为 0–2099、0–999、0–999，不带多余的前导零。从 `v0.0.1` 开始递增。APK 的 `versionName` 去掉标签的 v，`versionCode` 等于主版本 × 1000000 + 次版本 × 1000 + 修订号。可用 `./gradlew -PskytraceVersion=0.0.1 testReleaseUnitTest lintRelease assembleRelease` 本地验证未签名的正式构建。
+
+发布任务从 GitHub Actions Secrets 读取 `SKYTRACE_SIGNING_KEY`（Base64 编码的 PKCS#8 DER 私钥）和 `SKYTRACE_SIGNING_CERT`（Base64 编码的 X.509 DER 证书）。证书 SHA-256 指纹固定在发布工作流中。请保留原签名身份，避免无法覆盖升级。不要将私钥写入源码、日志或构建产物。
 
 测试覆盖独立星历参考位置、月相和亮度、日食时的日月重合、跨北向、天顶、短时擦边、闰年、时区、地平线截断、取消搜索以及方向平滑。参考值的来源和数值容差在测试文件中。实机定位和相机标定需现场核对。
 
