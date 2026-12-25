@@ -19,8 +19,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.time.ZoneId
 import java.util.concurrent.CancellationException
-import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 private const val CAMERA_TIMEOUT_MS = 8_000L
@@ -42,10 +42,12 @@ class MainActivity : ComponentActivity() {
     private val unavailableLenses = mutableSetOf<String>()
     private var onScreen = false
     private var activePlan: Plan? = null
-    private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val worker = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private var task: Future<*>? = null
     private var liveSite: Site? = null
     private var liveTask: Future<*>? = null
+    private var previewMs: Long? = null
+    private var skyRequest = 0
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (activePlan == null && onScreen) {
@@ -84,8 +86,10 @@ class MainActivity : ComponentActivity() {
             startCamera()
             render()
         }, ::search)
+        finder.onTimeChanged = { time -> watchSky(liveSite, time) }
         finder.preview.previewStreamState.observe(this) { finder.updateFocalLength() }
         if (state != null) {
+            if (state.containsKey("previewMs")) previewMs = state.getLong("previewMs")
             selectedLens = state.getString("lens")
             finder.tolerance = state.getDouble("radius",0.5)
             azOffset = state.getDouble("azOffset")
@@ -110,6 +114,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         val out = outState
         out.putString("lens", selectedLens)
+        previewMs?.let { out.putLong("previewMs", it) }
         out.putDouble("radius",finder.tolerance)
         out.putDouble("azOffset",azOffset)
         out.putDouble("altOffset",altOffset)
@@ -272,26 +277,35 @@ class MainActivity : ComponentActivity() {
         finder.paint(reading, currentPose(), fixed, azOffset != 0.0 || altOffset != 0.0)
     }
 
-    // Reproject on every sensor reading, but calculate both ephemerides just once a second.
-    private fun watchSky(site: Site?) {
-        if (site == liveSite) return
+    // Keep sensor projection independent of the clock. Only live mode needs a periodic job.
+    private fun watchSky(site: Site?, selection: Long? = previewMs) {
+        if (site == liveSite && selection == previewMs) return
+        val request = ++skyRequest
         liveTask?.cancel(false)
         liveSite = site
+        previewMs = selection
         if (site == null) {
             finder.showSky(null)
             return
         }
-        liveTask = worker.scheduleWithFixedDelay({
+        finder.showTime(selection)
+        val update = Runnable {
+            val time = selection ?: System.currentTimeMillis()
             val sky = try {
-                LiveSky.at(site, System.currentTimeMillis())
+                LiveSky.at(site, time)
             } catch (_: Exception) {
-                // Clear stale markers and let the next scheduled update retry.
                 null
             }
             runOnUiThread {
-                if (liveSite === site && !isDestroyed) finder.showSky(sky)
+                // A previous calculation can finish after another drag or a return to live mode.
+                if (request == skyRequest && !isDestroyed) {
+                    if (selection == null) finder.showTime(null, time)
+                    finder.showSky(sky)
+                }
             }
-        }, 0, 1, TimeUnit.SECONDS)
+        }
+        liveTask = if (selection == null) worker.scheduleWithFixedDelay(update, 0, 1, TimeUnit.SECONDS)
+            else worker.submit(update)
     }
 
     private fun edit(plan: Plan? = null) {

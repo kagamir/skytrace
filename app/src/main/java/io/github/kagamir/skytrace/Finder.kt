@@ -52,6 +52,20 @@ internal class Finder(
     private var lastManualAim: Aim? = null
     private var lastTrimmed = false
     private var lastReady: Boolean? = null
+    var onTimeChanged: (Long?) -> Unit = {}
+    private val ruler = TimeRuler(c) { onTimeChanged(it) }
+    private val nowButton = c.control("回到现在") { onTimeChanged(null) }.apply {
+        background = c.box(PANEL, 14, BORDER)
+        textSize = 13f
+        pad(8, 0)
+        isEnabled = false
+        alpha = .55f
+    }
+    private val timeRow = c.row().apply {
+        visibility = GONE
+        put(ruler, 0, c.dp(48), 1f)
+        put(nowButton, WRAP, c.dp(44), left = 8)
+    }
     private val sun = c.label("", 12, AMBER)
     private val moon = c.label("", 12, ICE)
     private val skyRow = c.row().apply {
@@ -65,6 +79,7 @@ internal class Finder(
     private val hint = c.label("", 13, WHITE)
     private val radius = c.control("半径 0.5°") { pickRadius() }
     private val compact = c.resources.configuration.screenHeightDp < 680
+    private val shortScreen = c.resources.configuration.screenHeightDp < 600
     var tolerance = 0.5
         set(value) {
             field = value
@@ -107,7 +122,9 @@ internal class Finder(
 
             dock.apply {
                 background = box(GLASS, 23, BORDER)
-                pad(14, if (compact) 10 else 16)
+                // Leave the centre reticle clear on short displays, including system bar insets.
+                pad(14, when { shortScreen -> 6; compact -> 10; else -> 16 })
+                put(timeRow)
                 put(row().apply {
                     fun reading(title: String, display: TextView) = stack().apply {
                         put(label(title, 12, SOFT))
@@ -120,8 +137,9 @@ internal class Finder(
                     radius.setTextColor(AMBER)
                     put(radius, WRAP)
                 })
-                put(skyRow, top = if (compact) 4 else 10)
-                put(note, top = if (compact) 4 else 10)
+                val gap = when { shortScreen -> 2; compact -> 4; else -> 10 }
+                put(skyRow, top = gap)
+                put(note, top = gap)
                 run.selectColor(true)
                 run.textSize = 16f
                 put(row().apply {
@@ -129,10 +147,10 @@ internal class Finder(
                     enter.selectColor(false)
                     put(enter, WRAP, dp(50))
                     put(run, 0, dp(50), 1f, left = 8)
-                }, top = if (compact) 8 else 14)
+                }, top = gap + 4)
             }
             addView(dock, LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
-                setMargins(dp(14),0,dp(14),dp(12))
+                setMargins(dp(14),0,dp(14),dp(if (shortScreen) 6 else 12))
             })
             paint(null, null, null, false)
         }
@@ -140,6 +158,9 @@ internal class Finder(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
+        if (hint.isVisible && hint.bottom > dock.top) {
+            hint.offsetTopAndBottom(header.bottom + context.dp(4) - hint.top)
+        }
         target.setGuideBounds(header.bottom, dock.top, if (lensBar.isVisible) lensBar.height else 0)
     }
 
@@ -206,6 +227,15 @@ internal class Finder(
             ?: (maxOf(preview.width, preview.height) * camera.ratio / (2 * tan(Math.toRadians(32.5)))).toFloat()
     }
 
+    fun showTime(previewMs: Long?, nowMs: Long = System.currentTimeMillis()) {
+        ruler.show(previewMs, nowMs)
+        val previewing = previewMs != null
+        if (nowButton.isEnabled == previewing) return
+        nowButton.isEnabled = previewing
+        nowButton.alpha = if (previewing) 1f else .55f
+        nowButton.setTextColor(if (previewing) AMBER else WHITE)
+    }
+
     fun showSky(sky: LiveSky?) {
         target.sky = sky
         skyRow.visibility = if (sky == null) GONE else VISIBLE
@@ -265,6 +295,7 @@ internal class Finder(
         val status = if (location == null) via else "$via$accuracy"
         if (site.text != status) site.text = status
         resume.visibility = if (fixed) VISIBLE else GONE
+        timeRow.visibility = if (!fixed && location != null) VISIBLE else GONE
         target.visibility = if (fixed) INVISIBLE else VISIBLE
         // Keep the middle of the live image clear for low-altitude markers.
         val info = when {
