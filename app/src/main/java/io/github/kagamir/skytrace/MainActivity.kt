@@ -91,7 +91,8 @@ class MainActivity : ComponentActivity() {
         if (state != null) {
             if (state.containsKey("previewMs")) previewMs = state.getLong("previewMs")
             selectedLens = state.getString("lens")
-            finder.tolerance = state.getDouble("radius",0.5)
+            finder.tolerance = state.getDouble("radius", SearchRadius.DEFAULT)
+            if (state.containsKey("radiusBeforeEdit")) finder.editRadius(state.getDouble("radiusBeforeEdit"))
             azOffset = state.getDouble("azOffset")
             altOffset = state.getDouble("altOffset")
             state.getDoubleArray("manualSite")?.let { manualSite = Site(it[0],it[1],it[2]) }
@@ -100,7 +101,7 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(finder, MATCH, MATCH)
         onBackPressedDispatcher.addCallback(this) {
-            if (activePlan != null) showFinder() else finish()
+            if (activePlan != null) showFinder() else if (!finder.closeRadius()) finish()
         }
         val savedPlan = state?.getDoubleArray("plan")
         if (savedPlan != null) {
@@ -116,6 +117,7 @@ class MainActivity : ComponentActivity() {
         out.putString("lens", selectedLens)
         previewMs?.let { out.putLong("previewMs", it) }
         out.putDouble("radius",finder.tolerance)
+        finder.radiusBeforeEdit?.let { out.putDouble("radiusBeforeEdit", it) }
         out.putDouble("azOffset",azOffset)
         out.putDouble("altOffset",altOffset)
         manualSite?.let { out.putDoubleArray("manualSite",doubleArrayOf(it.lat,it.lon,it.height)) }

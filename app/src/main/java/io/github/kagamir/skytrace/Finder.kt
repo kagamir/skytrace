@@ -1,6 +1,7 @@
 package io.github.kagamir.skytrace
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.InsetDrawable
 import android.os.SystemClock
@@ -9,7 +10,6 @@ import android.view.Gravity
 import android.widget.*
 import androidx.camera.view.PreviewView
 import androidx.core.view.isVisible
-import kotlin.math.tan
 
 private const val LENS_ROW_DP = 26
 private const val LENS_INSET_DP = 8
@@ -75,16 +75,18 @@ internal class Finder(
     }
     private val run = c.control("锁定准星并搜索一年", search)
     private val resume = c.control("回到实景", clearAim)
-    private val cameraButton = c.control("允许相机", requestCamera)
+    private val cameraButton = c.control("", requestCamera)
     private val hint = c.label("", 13, WHITE)
-    private val radius = c.control("半径 0.5°") { pickRadius() }
+    private val radius = c.control("") { editRadius() }
+    private val slider = SeekBar(c)
+    private val radiusPanel = c.stack()
+    var radiusBeforeEdit: Double? = null
+        private set
     private val compact = c.resources.configuration.screenHeightDp < 680
     private val shortScreen = c.resources.configuration.screenHeightDp < 600
-    var tolerance = 0.5
-        set(value) {
-            field = value
-            radius.text = "半径 ${value}°"
-        }
+    var tolerance: Double
+        get() = SearchRadius.degrees(slider.progress)
+        set(value) { slider.progress = SearchRadius.progress(value) }
 
     init {
         setBackgroundColor(INK)
@@ -133,6 +135,7 @@ internal class Finder(
                     put(reading("方位 · 真北", az), 0, WRAP, 1f)
                     put(reading("仰角", alt), 0, WRAP, 1f)
                     radius.textSize = 13f
+                    radius.pad(9, 0)
                     radius.background = box(PANEL,14,0x55ffc573)
                     radius.setTextColor(AMBER)
                     put(radius, WRAP)
@@ -149,9 +152,12 @@ internal class Finder(
                     put(run, 0, dp(50), 1f, left = 8)
                 }, top = gap + 4)
             }
-            addView(dock, LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
+            fun bottomPanel() = LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
                 setMargins(dp(14),0,dp(14),dp(if (shortScreen) 6 else 12))
-            })
+            }
+            addView(dock, bottomPanel())
+            setupRadiusPanel()
+            addView(radiusPanel, bottomPanel())
             paint(null, null, null, false)
         }
     }
@@ -161,7 +167,8 @@ internal class Finder(
         if (hint.isVisible && hint.bottom > dock.top) {
             hint.offsetTopAndBottom(header.bottom + context.dp(4) - hint.top)
         }
-        target.setGuideBounds(header.bottom, dock.top, if (lensBar.isVisible) lensBar.height else 0)
+        val panel = if (radiusPanel.isVisible) radiusPanel else dock
+        target.setGuideBounds(header.bottom, panel.top, if (lensBar.isVisible) lensBar.height else 0)
     }
 
     fun showLenses(options: List<LensChoice>, selected: LensChoice, choose: (LensChoice) -> Unit) {
@@ -222,9 +229,8 @@ internal class Finder(
             val sensor = sensorFocalPx ?: return@runCatching null
             preview.sensorToViewTransform?.mapRadius(sensor)
         }.getOrNull()
-        // Approximate a 65° long-edge field of view if the device omits lens metadata.
         target.focalPixels = focal?.takeIf { it.isFinite() && it > 0f }
-            ?: (maxOf(preview.width, preview.height) * camera.ratio / (2 * tan(Math.toRadians(32.5)))).toFloat()
+            ?: estimatedFocal(maxOf(preview.width, preview.height), camera.ratio)
     }
 
     fun showTime(previewMs: Long?, nowMs: Long = System.currentTimeMillis()) {
@@ -248,19 +254,85 @@ internal class Finder(
     }
 
     fun cameraIssue(issue: String?) {
-        cameraButton.visibility = if (issue == null) GONE else VISIBLE
         cameraButton.text = issue
+        cameraButton.isVisible = issue != null && !radiusPanel.isVisible
     }
 
-    private fun pickRadius() {
-        val radii = doubleArrayOf(0.1,0.25,0.5,1.0,2.0,3.0)
-        val options = radii.map { "${it}°" }.toTypedArray()
-        android.app.AlertDialog.Builder(context)
-            .setTitle("允许的中心偏差")
-            .setSingleChoiceItems(options, radii.indexOfFirst { it == tolerance }) { dialog, which ->
-                tolerance = radii[which]
-                dialog.dismiss()
-            }.setNegativeButton("取消", null).show()
+    private fun setupRadiusPanel() = with(context) {
+        val value = label("", 16, AMBER, true).apply { gravity = Gravity.CENTER }
+        val rangeText = getString(R.string.radius_range, SearchRadius.degrees(0).toString(),
+            SearchRadius.degrees(SearchRadius.LAST_PROGRESS).toString())
+        val range = label(rangeText, 12, SOFT).apply { gravity = Gravity.CENTER }
+        fun step(symbol: String, delta: Int) = control(symbol) { slider.incrementProgressBy(delta) }.apply {
+            contentDescription = if (delta < 0) "减小中心偏差" else "增大中心偏差"
+            textSize = 20f
+            pad(0)
+        }
+        val minus = step("−", -1)
+        val plus = step("+", 1)
+        slider.apply {
+            max = SearchRadius.LAST_PROGRESS
+            keyProgressIncrement = 1
+            thumbTintList = ColorStateList.valueOf(AMBER)
+            progressTintList = ColorStateList.valueOf(AMBER)
+            progressBackgroundTintList = ColorStateList.valueOf(0x665f8199)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                    val degrees = SearchRadius.degrees(progress)
+                    target.tolerance = degrees
+                    val angle = degrees.toString()
+                    radius.text = getString(R.string.radius_button, angle)
+                    value.text = getString(R.string.radius_value, angle)
+                    bar.contentDescription = value.text
+                    minus.isEnabled = progress > 0
+                    plus.isEnabled = progress < bar.max
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar) { radiusPanel.alpha = .5f }
+                override fun onStopTrackingTouch(bar: SeekBar) { radiusPanel.alpha = 1f }
+            })
+        }
+        tolerance = SearchRadius.DEFAULT
+        radiusPanel.apply {
+            visibility = GONE
+            background = box(GLASS, 23, BORDER)
+            pad(12, 10)
+            put(row().apply {
+                put(control("取消") { closeRadius() }, WRAP)
+                put(stack().apply { put(value); put(range, top = 2) }, 0, WRAP, 1f)
+                put(control("完成") { closeRadius(cancel = false) }.apply { selectColor(true) }, WRAP)
+            })
+            put(row().apply {
+                put(minus, dp(44), dp(44))
+                put(slider, 0, dp(48), 1f)
+                put(plus, dp(44), dp(44))
+            }, top = 4)
+        }
+    }
+
+    fun editRadius(original: Double = tolerance) {
+        radiusBeforeEdit = original
+        dock.visibility = GONE
+        radiusPanel.visibility = VISIBLE
+        updateOverlays()
+    }
+
+    fun closeRadius(cancel: Boolean = true): Boolean {
+        val original = radiusBeforeEdit ?: return false
+        if (cancel) tolerance = original
+        radiusBeforeEdit = null
+        radiusPanel.alpha = 1f
+        radiusPanel.visibility = GONE
+        dock.visibility = VISIBLE
+        updateOverlays()
+        return true
+    }
+
+    private fun updateOverlays() {
+        val editing = radiusPanel.isVisible
+        target.visibility = if (lastManualAim == null || editing) VISIBLE else INVISIBLE
+        hint.isVisible = !editing && hint.text.isNotEmpty()
+        cameraButton.isVisible = !editing && cameraButton.text.isNotEmpty()
     }
 
     fun paint(data: Reading?, pose: Pose?, manualAim: Aim?, trimmed: Boolean) {
@@ -296,7 +368,6 @@ internal class Finder(
         if (site.text != status) site.text = status
         resume.visibility = if (fixed) VISIBLE else GONE
         timeRow.visibility = if (!fixed && location != null) VISIBLE else GONE
-        target.visibility = if (fixed) INVISIBLE else VISIBLE
         // Keep the middle of the live image clear for low-altitude markers.
         val info = when {
             fixed -> "手动角度 · 实景瞄准已暂停"
@@ -305,8 +376,8 @@ internal class Finder(
             !ready -> "对准目标，或点「手动」输入"
             else -> null
         }
-        hint.visibility = if (info == null) GONE else VISIBLE
-        if (info != null && info != hint.text) hint.text = info
+        if (hint.text != info.orEmpty()) hint.text = info
+        updateOverlays()
         val coords = location?.let { "${it.lat.dec(4)}, ${it.lon.dec(4)}" }
         val state = if (fixed) "指定角度" else data?.sensorNote ?: "准备中"
         val message = listOfNotNull(coords, state, if (trimmed && !fixed) "已修正" else null).joinToString("  ·  ")

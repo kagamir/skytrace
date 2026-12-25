@@ -1,0 +1,5 @@
+<resources>
+    <string name="radius_button">半径 %1$s°</string>
+    <string name="radius_value">中心偏差 %1$s°</string>
+    <string name="radius_range">%1$s° – %2$s°</string>
+</resources>

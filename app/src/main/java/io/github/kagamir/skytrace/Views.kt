@@ -70,12 +70,14 @@ internal fun LinearLayout.put(view: View, width: Int = MATCH, height: Int = WRAP
     })
 }
 
-/** The marker is an aiming aid, not a model of field of view. Its centre is always the optical axis. */
+/** The optical axis is the common centre of the search circle and the camera projection. */
 internal class SightView(context: Context) : View(context) {
     var pose: Pose? = null
         set(value) { if (field != value) { field = value; invalidate() } }
     var focalPixels: Float? = null
         set(value) { field = value; invalidate() }
+    var tolerance = SearchRadius.DEFAULT
+        set(value) { if (field != value) { field = value; invalidate() } }
     var sky: LiveSky? = null
         set(value) { field = value; invalidate() }
     var bearing: Double? = null
@@ -87,7 +89,6 @@ internal class SightView(context: Context) : View(context) {
     }
     private val directions = arrayOf("北","东北","东","东南","南","西南","西","西北")
     private val ticks = Array(24) { if (it % 3 == 0) directions[it / 3] else "${it * 15}°" }
-    private val arc = RectF()
     private val density = resources.displayMetrics.density
     private val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 11.5f
@@ -103,8 +104,9 @@ internal class SightView(context: Context) : View(context) {
     private var lensHalfHeight = 0f
     private var minY = 0f
     private var maxY = 0f
-    // Reuse the bounds for the reticle, lens controls, two icons and three captions.
-    private val reserved = Array(7) { RectF() }
+    // Centre, lens controls, two icons, three captions and two arcs of the search circle.
+    private val reserved = Array(9) { RectF() }
+    private var ringRadius = 0f
     private var used = 0
     private val dashes = DashPathEffect(floatArrayOf(14f, 5f), 0f)
     private val crescent = Path().apply {
@@ -126,7 +128,23 @@ internal class SightView(context: Context) : View(context) {
     }
 
     private fun label(c: Canvas, text: String, color: Int, x: Float, preferredY: Float, halfWidth: Float) {
+        // Keep text clear of the two arcs crossing this label's horizontal span.
+        // Reserving the entire circle would push labels off large telephoto views.
+        val previous = used
+        val near = max(0f, abs(x) - halfWidth)
+        if (near < ringRadius + 2f) {
+            val far = abs(x) + halfWidth
+            val outer = ringRadius + 2f
+            val inner = max(0f, ringRadius - 2f)
+            val high = sqrt(outer * outer - near * near)
+            val low = sqrt(max(0f, inner * inner - far * far))
+            val mid = (high + low) / 2
+            val extent = (high - low) / 2
+            reserve(x, -mid, halfWidth, extent)
+            reserve(x, mid, halfWidth, extent)
+        }
         val y = clearY(x, halfWidth, preferredY.coerceIn(minY, maxY))
+        used = previous
         caption.style = Paint.Style.STROKE
         caption.color = 0x99071420.toInt()
         c.drawText(text, x, y + baseline, caption)
@@ -206,7 +224,9 @@ internal class SightView(context: Context) : View(context) {
         maxY = h / 2 - bottomInset - 13f
         if (maxY < minY) return
         used = 0
-        reserve(0f, 0f, 37f, 37f)
+        // Large circles can contain labels. Always keep the central sight clear.
+        val centre = min(ringRadius + 14f, 37f)
+        reserve(0f, 0f, centre, centre)
         if (lensHalfHeight > 0) reserve(-w / 2 + 24f, 0f, 20f, lensHalfHeight + 2f)
         val sun = sky?.let { projection.guide(it.sun) }
         val moon = sky?.let { projection.guide(it.moon) }
@@ -248,27 +268,44 @@ internal class SightView(context: Context) : View(context) {
         }
     }
 
+    private fun drawReticle(c: Canvas, radius: Float) {
+        // Adapt the strokes, keeping the boundary at the true projected radius
+        // even when the circle is tiny or extends beyond the screen.
+        pen.style = Paint.Style.FILL
+        pen.color = 0x12ffc573
+        c.drawCircle(0f, 0f, radius, pen)
+        pen.style = Paint.Style.STROKE
+        repeat(2) { pass ->
+            val shadow = pass == 0
+            val stroke = if (shadow) 3.2f else 1.4f
+            pen.strokeWidth = min(stroke, radius * if (shadow) 1.25f else .65f)
+            pen.color = if (shadow) 0xaa071621.toInt() else WHITE
+            c.drawCircle(0f, 0f, radius, pen)
+            pen.strokeWidth = stroke
+            val inner = radius + 3f
+            val outer = inner + 9f
+            c.drawLine(inner, 0f, outer, 0f, pen)
+            c.drawLine(-inner, 0f, -outer, 0f, pen)
+            c.drawLine(0f, inner, 0f, outer, pen)
+            c.drawLine(0f, -inner, 0f, -outer, pen)
+        }
+        pen.style = Paint.Style.FILL
+        pen.color = 0xbb071621.toInt()
+        c.drawCircle(0f, 0f, min(3.2f, radius * .46f), pen)
+        pen.color = AMBER
+        c.drawCircle(0f, 0f, min(2f, radius * .28f), pen)
+    }
+
     override fun onDraw(c: Canvas) {
         val w = width / density
         val h = height / density
         c.save()
         c.scale(density, density)
         c.translate(w / 2, h / 2)
+        val focal = focalPixels ?: estimatedFocal(max(width, height))
+        ringRadius = SearchRadius.projected(focal, tolerance) / density
         drawSky(c, w, h)
-        pen.style = Paint.Style.STROKE
-        arc.set(-27f,-27f,27f,27f)
-        repeat(2) { pass ->
-            val shadow = pass == 0
-            pen.strokeWidth = if (shadow) 3.6f else 1.6f
-            pen.color = if (shadow) 0xaa071621.toInt() else WHITE
-            for (i in 0..3) {
-                c.drawArc(arc, 12f + 90f * i, 66f, false, pen)
-                c.drawLine(14f,0f,35f,0f,pen)
-                c.rotate(90f)
-            }
-            pen.color = if (shadow) 0x99000000.toInt() else AMBER
-            c.drawCircle(0f,0f,3f,pen)
-        }
+        drawReticle(c, ringRadius)
         val az = bearing
         if (az != null && h > 520) {
             c.translate(0f, -h * 0.28f)

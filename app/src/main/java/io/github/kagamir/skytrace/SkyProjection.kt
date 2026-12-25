@@ -4,6 +4,11 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
+import kotlin.math.tan
+
+/** Approximate a 65° long-edge field of view when the camera lacks lens metadata. */
+internal fun estimatedFocal(longEdge: Int, zoom: Float = 1f) =
+    (longEdge * zoom / (2 * tan(Math.toRadians(32.5)))).toFloat()
 
 /** Roll in degrees, positive when the right edge of the device is raised. */
 internal data class Pose(val aim: Aim, val roll: Double)
