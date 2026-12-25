@@ -73,26 +73,113 @@ internal fun LinearLayout.put(view: View, width: Int = MATCH, height: Int = WRAP
 /** The marker is an aiming aid, not a model of field of view. Its centre is always the optical axis. */
 internal class SightView(context: Context) : View(context) {
     var pose: Pose? = null
+        set(value) { if (field != value) { field = value; invalidate() } }
     var focalPixels: Float? = null
         set(value) { field = value; invalidate() }
     var sky: LiveSky? = null
         set(value) { field = value; invalidate() }
     var bearing: Double? = null
-        set(value) { field = value; invalidate() }
+        set(value) { if (field != value) { field = value; invalidate() } }
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
-    private val dirs = listOf("北","东北","东","东南","南","西南","西","西北")
+    private val directions = arrayOf("北","东北","东","东南","南","西南","西","西北")
+    private val ticks = Array(24) { if (it % 3 == 0) directions[it / 3] else "${it * 15}°" }
     private val arc = RectF()
     private val density = resources.displayMetrics.density
+    private val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 11.5f
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 1.8f
+    }
+    private val baseline = -(caption.ascent() + caption.descent()) / 2f
+    private val horizonHalfWidth = caption.measureText("地平线") / 2f
+    private var topInset = 0f
+    private var bottomInset = 0f
+    private var lensHalfHeight = 0f
+    private var minY = 0f
+    private var maxY = 0f
+    // Reuse the bounds for the reticle, lens controls, two icons and three captions.
+    private val reserved = Array(7) { RectF() }
+    private var used = 0
     private val dashes = DashPathEffect(floatArrayOf(14f, 5f), 0f)
     private val crescent = Path().apply {
         moveTo(0f, -10f)
         arcTo(-10f, -10f, 10f, 10f, -90f, -180f, false)
         cubicTo(-4f, 5f, -4f, -5f, 0f, -10f)
         close()
+    }
+
+    fun setGuideBounds(headerBottom: Int, dockTop: Int, lensHeight: Int) {
+        topInset = headerBottom / density
+        bottomInset = (height - dockTop) / density
+        lensHalfHeight = lensHeight / (2f * density)
+        invalidate()
+    }
+
+    private fun reserve(x: Float, y: Float, halfWidth: Float, halfHeight: Float) {
+        reserved[used++].set(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight)
+    }
+
+    private fun label(c: Canvas, text: String, color: Int, x: Float, preferredY: Float, halfWidth: Float) {
+        val y = clearY(x, halfWidth, preferredY.coerceIn(minY, maxY))
+        caption.style = Paint.Style.STROKE
+        caption.color = 0x99071420.toInt()
+        c.drawText(text, x, y + baseline, caption)
+        caption.style = Paint.Style.FILL
+        caption.color = color
+        caption.alpha = 195
+        c.drawText(text, x, y + baseline, caption)
+        reserve(x, y, halfWidth, 8f)
+    }
+
+    private fun bodyLabel(c: Canvas, guide: SkyProjection.Guide, solar: Boolean, w: Float) {
+        val text = when (guide.edge) {
+            SkyProjection.Edge.LEFT -> if (solar) "←太阳" else "←月亮"
+            SkyProjection.Edge.RIGHT -> if (solar) "太阳→" else "月亮→"
+            SkyProjection.Edge.TOP -> if (solar) "↑太阳" else "↑月亮"
+            SkyProjection.Edge.BOTTOM -> if (solar) "↓太阳" else "↓月亮"
+            null -> if (solar) "太阳" else "月亮"
+        }
+        val half = caption.measureText(text) / 2f
+        val limit = (w / 2 - half - 6f).coerceAtLeast(0f)
+        val x = guide.point.x.coerceIn(-limit, limit)
+        val y = when {
+            guide.edge == null -> guide.point.y + if (solar) -28f else 22f
+            // Keep nearly level arrows from flickering between the ends of the lens bar.
+            guide.edge == SkyProjection.Edge.LEFT && lensHalfHeight > 0f &&
+                abs(guide.point.y) <= lensHalfHeight + 11f ->
+                if (solar) -lensHalfHeight - 11f else lensHalfHeight + 11f
+            else -> guide.point.y
+        }
+        label(c, text, if (solar) AMBER else ICE, x, y, half)
+    }
+
+    private fun clearY(x: Float, half: Float, desired: Float): Float {
+        // Slide along the same column to the closest clear position. Two bodies can
+        // share a direction during an eclipse, or both point towards the same edge.
+        var above = desired
+        var below = desired
+        for (pass in 0 until used) {
+            val a = above
+            val b = below
+            for (i in 0 until used) {
+                val rect = reserved[i]
+                if (x + half < rect.left || x - half > rect.right) continue
+                if (above > rect.top - 9 && above < rect.bottom + 9) above = rect.top - 9
+                if (below > rect.top - 9 && below < rect.bottom + 9) below = rect.bottom + 9
+            }
+            if (above == a && below == b) break
+        }
+        return when {
+            above >= minY && (below > maxY || desired - above <= below - desired) -> above
+            below <= maxY -> below
+            else -> desired
+        }
     }
 
     private fun drawSky(c: Canvas, w: Float, h: Float) {
@@ -113,9 +200,28 @@ internal class SightView(context: Context) : View(context) {
             c.drawLine(a.x, a.y, b.x, b.y, pen)
             pen.pathEffect = null
         }
-        val current = sky ?: return
-        projection.marker(current.sun)?.let { drawBody(c, it, true) }
-        projection.marker(current.moon)?.let { drawBody(c, it, false) }
+        // Only clamp text. The horizon and body centres retain the camera's full projection.
+        minY = topInset - h / 2 + 13f
+        if (bearing != null && h > 520) minY = max(minY, -h * 0.28f + 36f)
+        maxY = h / 2 - bottomInset - 13f
+        if (maxY < minY) return
+        used = 0
+        reserve(0f, 0f, 37f, 37f)
+        if (lensHalfHeight > 0) reserve(-w / 2 + 24f, 0f, 20f, lensHalfHeight + 2f)
+        val sun = sky?.let { projection.guide(it.sun) }
+        val moon = sky?.let { projection.guide(it.moon) }
+        if (sun != null && sun.edge == null) {
+            drawBody(c, sun.point, true)
+            reserve(sun.point.x, sun.point.y, 18f, 18f)
+        }
+        if (moon != null && moon.edge == null) {
+            drawBody(c, moon.point, false)
+            reserve(moon.point.x, moon.point.y, 12f, 12f)
+        }
+        val horizonX = w / 2 - 6f - horizonHalfWidth
+        label(c, "地平线", ICE, horizonX, projection.horizonY(horizonX) - 11f, horizonHalfWidth)
+        if (sun != null) bodyLabel(c, sun, true, w)
+        if (moon != null) bodyLabel(c, moon, false, w)
     }
 
     private fun drawBody(c: Canvas, point: SkyProjection.Point, solar: Boolean) = c.withTranslation(point.x, point.y) {
@@ -151,7 +257,8 @@ internal class SightView(context: Context) : View(context) {
         drawSky(c, w, h)
         pen.style = Paint.Style.STROKE
         arc.set(-27f,-27f,27f,27f)
-        for (shadow in listOf(true, false)) {
+        repeat(2) { pass ->
+            val shadow = pass == 0
             pen.strokeWidth = if (shadow) 3.6f else 1.6f
             pen.color = if (shadow) 0xaa071621.toInt() else WHITE
             for (i in 0..3) {
@@ -178,7 +285,7 @@ internal class SightView(context: Context) : View(context) {
                 val direction = (tick * 5 + 360) % 360
                 pen.color = if (direction % 45 == 0) AMBER else WHITE
                 c.drawLine(x, 15f, x, if (major) 5f else 10f, pen)
-                if (major) c.drawText(if (direction % 45 == 0) dirs[direction / 45] else "$direction°", x, -3f, pen)
+                if (major) c.drawText(ticks[direction / 15], x, -3f, pen)
             }
             pen.color = AMBER
             pen.strokeWidth = 3f

@@ -36,6 +36,44 @@ class SkyProjectionTest {
         assertTrue(rolled.marker(Aim(0.0, 18.0))!!.x > 0)
     }
 
+    @Test fun horizonLabelTracksOneColumnAcrossRollAndOffScreenPitch() {
+        val p = view(alt = 5.0, roll = 12.0)
+        val line = requireNotNull(p.horizon())
+        val x = 176f
+        val y = line.start.y + (x - line.start.x) * (line.end.y - line.start.y) / (line.end.x - line.start.x)
+        assertEquals(y, p.horizonY(x), 1e-4f)
+        assertEquals(0f, view().horizonY(x), 1e-4f)
+        assertEquals(400f, view(alt = 90.0).horizonY(x), 0f)
+        assertEquals(-400f, view(alt = -85.0).horizonY(x), 0f)
+        assertTrue(view(roll = 90.0).horizonY(x).isFinite())
+    }
+
+    @Test fun labelsKeepTheirSideAcrossNorthAndBehindCamera() {
+        val p = view(az = 359.0)
+        for (angle in listOf(24.0, 90.0, 125.0, 179.0)) {
+            val left = requireNotNull(p.guide(Aim(359.0 - angle, 0.0)))
+            val right = requireNotNull(p.guide(Aim(angle - 1.0, 0.0)))
+            assertEquals(SkyProjection.Edge.LEFT, left.edge)
+            assertEquals(-200f, left.point.x, 0f)
+            assertEquals(SkyProjection.Edge.RIGHT, right.edge)
+            assertEquals(200f, right.point.x, 0f)
+        }
+        val opposite = requireNotNull(p.guide(Aim(179.0, 0.0)))
+        assertEquals(SkyProjection.Edge.RIGHT, opposite.edge)
+        assertTrue(opposite.point.y.isFinite())
+    }
+
+    @Test fun offScreenLabelsFollowRollAndKeepTheirTrueMarkerOnEntry() {
+        val body = Aim(0.0, 45.0)
+        assertEquals(SkyProjection.Edge.TOP, view().guide(body)!!.edge)
+        assertEquals(SkyProjection.Edge.BOTTOM, view().guide(Aim(0.0, -45.0))!!.edge)
+        assertEquals(SkyProjection.Edge.RIGHT, view(roll = 90.0).guide(body)!!.edge)
+        val p = view(alt = 40.0)
+        assertNull(p.guide(body)!!.edge)
+        assertEquals(p.marker(body), p.guide(body)!!.point)
+        assertNull(p.guide(Aim(0.0, Double.NaN)))
+    }
+
     @Test fun markersBelowZeroFollowTheReticleAndRoll() {
         val low = Aim(245.0, -1.0)
         val level = view(az = low.az)

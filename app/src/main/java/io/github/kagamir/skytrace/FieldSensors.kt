@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Choreographer
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
@@ -59,21 +60,25 @@ internal class Sightline {
         val rz = matrix[6].toDouble()
         if (x * x + y * y + z * z !in 0.9..1.1 || rx * rx + ry * ry + rz * rz !in 0.9..1.1) return
 
-        // Average unit vectors, not angles, to stay continuous across true north.
+        // Blend both axes together to keep roll and aim in sync across true north.
         val dt = previousNs?.let { (timeNs - it) / 1e9 }
-        val alpha = if (dt == null || dt <= 0 || dt > 0.5 || x * east + y * north + z * up < 0.9) {
+        if (dt != null && dt <= 0) return
+        val alignment = minOf(x * east + y * north + z * up, rx * rightEast + ry * rightNorth + rz * rightUp)
+        val alpha = if (dt == null || dt > 0.5 || alignment < 0.9) {
             1.0
         } else {
-            1.0 - exp(-dt / 0.10)
+            // Keep 100 ms of smoothing at rest, approaching 20 ms during a pan or roll.
+            val motion = (1.0 - alignment).coerceAtLeast(0.0) / ONE_DEGREE_GAP
+            val timeConstant = 0.020 + 0.080 / (1.0 + motion)
+            1.0 - exp(-dt / timeConstant)
         }
         east += alpha * (x - east)
         north += alpha * (y - north)
         up += alpha * (z - up)
         // Keep the device's right axis as well. The optical axis alone loses roll.
-        val blend = if (rx * rightEast + ry * rightNorth + rz * rightUp < 0.9) 1.0 else alpha
-        rightEast += blend * (rx - rightEast)
-        rightNorth += blend * (ry - rightNorth)
-        rightUp += blend * (rz - rightUp)
+        rightEast += alpha * (rx - rightEast)
+        rightNorth += alpha * (ry - rightNorth)
+        rightUp += alpha * (rz - rightUp)
         previousNs = timeNs
     }
 
@@ -95,6 +100,10 @@ internal class Sightline {
         val vertical = rightUp * cos(h) - (rightEast * sin(a) + rightNorth * cos(a)) * sin(h)
         return Pose(aim, Math.toDegrees(atan2(vertical, right)))
     }
+
+    private companion object {
+        val ONE_DEGREE_GAP = 1.0 - cos(Math.toRadians(1.0))
+    }
 }
 
 /** Called by the activity on the main thread. Only requests foreground GNSS updates. */
@@ -113,7 +122,12 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
     private var lastAccelNs = 0L
     private var lastMagNs = 0L
     private var quality = SensorManager.SENSOR_STATUS_UNRELIABLE
-    private var lastEmitNs = 0L
+    private val frames = Choreographer.getInstance()
+    private var framePending = false
+    private val poseFrame = Choreographer.FrameCallback {
+        framePending = false
+        emit()
+    }
 
     private var manual: Site? = null
     private var fix: Location? = null
@@ -157,14 +171,18 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
                 ) return
             }
             sightline.update(rotation, event.timestamp)
-            if (event.timestamp - lastEmitNs >= 40_000_000L) emit()
+            // Filter at the sensor rate, then publish the latest pose once per display frame.
+            if (!framePending) {
+                framePending = true
+                frames.postFrameCallback(poseFrame)
+            }
         }
     }
 
     private fun register(type: Int): Boolean {
         val manager = sensors ?: return false
         val sensor = manager.getDefaultSensor(type) ?: return false
-        return manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME, main)
+        return manager.registerListener(listener, sensor, maxOf(sensor.minDelay, SAMPLE_PERIOD_US), main)
     }
 
     private fun startSensors() {
@@ -264,7 +282,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
 
     private fun emit() {
         if (!running) return
-        lastEmitNs = SystemClock.elapsedRealtimeNanos()
+        val nowNs = SystemClock.elapsedRealtimeNanos()
         val age = fix?.let(::ageMs) ?: 0L
         if (age > MAX_FIX_AGE_MS) {
             fix = null
@@ -278,7 +296,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
             !precise || accuracy == null || accuracy > 50f -> "大致位置"
             else -> "GPS 已定位"
         }
-        val pose = sightline.pose(declination ?: 0.0, lastEmitNs)
+        val pose = sightline.pose(declination ?: 0.0, nowNs)
         val sensorNote = when {
             !hasSensor -> "无方向传感器，请手动输入"
             site == null -> "等待机位"
@@ -310,6 +328,8 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
     fun stop() {
         running = false
         main.removeCallbacks(watchdog)
+        frames.removeFrameCallback(poseFrame)
+        framePending = false
         sensors?.unregisterListener(listener)
         stopGps()
     }
@@ -326,6 +346,7 @@ internal class FieldSensors(context: Context, private val onReading: (Reading) -
     }
 
     private companion object {
+        const val SAMPLE_PERIOD_US = 1_000_000 / 120
         const val MAX_FIX_AGE_MS = 900_000L
     }
 }

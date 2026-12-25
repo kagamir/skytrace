@@ -2,10 +2,18 @@ package io.github.kagamir.skytrace
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.InsetDrawable
+import android.os.SystemClock
+import android.util.TypedValue
 import android.view.Gravity
 import android.widget.*
 import androidx.camera.view.PreviewView
+import androidx.core.view.isVisible
 import kotlin.math.tan
+
+private const val LENS_ROW_DP = 26
+private const val LENS_INSET_DP = 8
+private const val READOUT_MS = 500L
 
 /** The preview and reticle share one container so neither system bars nor HUD padding move the aim. */
 internal class Finder(
@@ -22,11 +30,15 @@ internal class Finder(
         scaleType = PreviewView.ScaleType.FILL_CENTER
     }
     private val target = SightView(c)
+    private val header = c.stack()
+    private val dock = c.stack()
     private val lensBar = ScrollView(c).apply {
-        background = c.box(GLASS, 28, BORDER)
+        // Only the central 32 dp are painted. Keep a wider touch target on both sides.
+        val inset = c.dp(LENS_INSET_DP)
+        background = InsetDrawable(c.box(0x66071420, 16, 0x30ffffff), inset, 0, inset, 0)
         visibility = GONE
         isVerticalScrollBarEnabled = false
-        pad(4)
+        pad(0, 2)
     }
     private var lens: LensChoice? = null
     private var sensorFocalPx: Float? = null
@@ -34,6 +46,12 @@ internal class Finder(
     private val note = c.label("", 12, ICE)
     private val az = c.label("—", 23, WHITE, true)
     private val alt = c.label("—", 23, WHITE, true)
+    private var nextReadout = 0L
+    private var hasReadout = false
+    private var lastReading: Reading? = null
+    private var lastManualAim: Aim? = null
+    private var lastTrimmed = false
+    private var lastReady: Boolean? = null
     private val sun = c.label("", 12, AMBER)
     private val moon = c.label("", 12, ICE)
     private val skyRow = c.row().apply {
@@ -59,7 +77,7 @@ internal class Finder(
         addView(preview, MATCH, MATCH)
         addView(target, MATCH, MATCH)
         with(c) {
-            val top = stack().apply {
+            header.apply {
                 pad(16, 10)
                 val bar = row().apply {
                     put(ImageView(c).apply { setImageResource(R.drawable.ic_orbit) }, dp(36), dp(36))
@@ -76,7 +94,7 @@ internal class Finder(
                     put(resume, WRAP, left = 8)
                 }, top = 6)
             }
-            addView(top, LayoutParams(MATCH, WRAP, Gravity.TOP))
+            addView(header, LayoutParams(MATCH, WRAP, Gravity.TOP))
             addView(cameraButton, LayoutParams(WRAP, WRAP, Gravity.CENTER).apply {
                 bottomMargin = dp(64)
             })
@@ -85,11 +103,9 @@ internal class Finder(
             hint.gravity = Gravity.CENTER
             hint.pad(12, 6)
             addView(hint, LayoutParams(WRAP, WRAP, Gravity.CENTER).apply { topMargin = dp(62) })
-            addView(lensBar, LayoutParams(dp(56), WRAP, Gravity.START or Gravity.CENTER_VERTICAL).apply {
-                marginStart = dp(12)
-            })
+            addView(lensBar, LayoutParams(dp(48), WRAP, Gravity.START or Gravity.CENTER_VERTICAL))
 
-            val dock = stack().apply {
+            dock.apply {
                 background = box(GLASS, 23, BORDER)
                 pad(14, if (compact) 10 else 16)
                 put(row().apply {
@@ -122,6 +138,11 @@ internal class Finder(
         }
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        target.setGuideBounds(header.bottom, dock.top, if (lensBar.isVisible) lensBar.height else 0)
+    }
+
     fun showLenses(options: List<LensChoice>, selected: LensChoice, choose: (LensChoice) -> Unit) {
         hideLenses()
         if (options.size < 2) return
@@ -131,19 +152,31 @@ internal class Finder(
             val button = context.control(option.label) { if (!active) choose(option) }.apply {
                 isSelected = active
                 contentDescription = if (option.zoom == 1f) "后置镜头 ${option.label}" else option.label
-                pad(1)
-                textSize = if (option.zoom == 1f) 14f else 12f
-                background = context.box(if (active) AMBER else Color.TRANSPARENT, 24)
-                setTextColor(if (active) INK else WHITE)
+                val inset = context.dp(LENS_INSET_DP + 2)
+                background = InsetDrawable(context.box(if (active) 0xbfffc573.toInt() else Color.TRANSPARENT, 14),
+                    inset, 0, inset, 0)
+                foreground = InsetDrawable(foreground, inset, 0, inset, 0)
+                stateListAnimator = null
+                elevation = 0f
+                minHeight = 0
+                minimumHeight = 0
+                pad(LENS_INSET_DP + 2, 0)
+                includeFontPadding = false
+                letterSpacing = 0f
+                maxLines = 2
+                setAutoSizeTextTypeUniformWithConfiguration(7, if (option.zoom == 1f) 11 else 10, 1,
+                    TypedValue.COMPLEX_UNIT_DIP)
+                setTextColor(if (active) INK else 0xeef3f8fc.toInt())
+                if (!active) setShadowLayer(2f, 0f, 1f, Color.BLACK)
                 if (active) typeface = android.graphics.Typeface.DEFAULT_BOLD
             }
-            buttons.put(button, MATCH, context.dp(48))
+            buttons.put(button, MATCH, context.dp(LENS_ROW_DP))
         }
         lensBar.addView(buttons, MATCH, WRAP)
         val rows = if (compact) 3 else 4
-        lensBar.layoutParams.height = context.dp(8 + 48 * minOf(options.size, rows))
+        lensBar.layoutParams.height = context.dp(4) + context.dp(LENS_ROW_DP) * minOf(options.size, rows)
         lensBar.visibility = VISIBLE
-        lensBar.post { lensBar.scrollTo(0, context.dp(48) * (options.indexOf(selected) - rows / 2)) }
+        lensBar.post { lensBar.scrollTo(0, context.dp(LENS_ROW_DP) * (options.indexOf(selected) - rows / 2)) }
     }
 
     fun hideLenses() {
@@ -205,34 +238,55 @@ internal class Finder(
         val fixed = manualAim != null
         val direction = manualAim ?: location?.let { pose?.aim }
         val ready = direction != null && direction.alt in ALTITUDE_RANGE && location != null
+        target.pose = if (fixed) null else pose
+        target.bearing = if (fixed) null else direction?.az
+
+        // The HUD and search use the latest pose. Only sample the two numeric readouts at 2 Hz.
+        val now = SystemClock.uptimeMillis()
+        val previous = lastReading
+        val modeChanged = lastManualAim != manualAim || trimmed != lastTrimmed || hasReadout != (direction != null)
+        if (modeChanged || (!fixed && direction != null && now >= nextReadout)) {
+            hasReadout = direction != null
+            nextReadout = now + READOUT_MS
+            val bearing = direction?.az?.deg() ?: "—"
+            val elevation = direction?.alt?.deg() ?: "—"
+            if (az.text != bearing) az.text = bearing
+            if (alt.text != elevation) alt.text = elevation
+        }
+        if (!modeChanged && lastReady == ready && previous?.locationNote == data?.locationNote &&
+            previous?.accuracyM == data?.accuracyM && previous?.site == location &&
+            previous?.sensorNote == data?.sensorNote) return
+        lastReading = data
+        lastManualAim = manualAim
+        lastReady = ready
+        lastTrimmed = trimmed
         val via = data?.locationNote ?: "等待机位"
         val accuracy = data?.accuracyM?.let { "  ±${it.roundToIntSafe()} m" } ?: ""
         val status = if (location == null) via else "$via$accuracy"
         if (site.text != status) site.text = status
         resume.visibility = if (fixed) VISIBLE else GONE
-        target.pose = if (fixed) null else pose
-        target.bearing = if (fixed) null else direction?.az
         target.visibility = if (fixed) INVISIBLE else VISIBLE
         // Keep the middle of the live image clear for low-altitude markers.
         val info = when {
             fixed -> "手动角度 · 实景瞄准已暂停"
             direction != null && direction.alt !in ALTITUDE_RANGE -> "仰角超出范围，请检查修正量"
+            location == null -> "等待定位，或点「手动」输入机位"
             !ready -> "对准目标，或点「手动」输入"
             else -> null
         }
         hint.visibility = if (info == null) GONE else VISIBLE
         if (info != null && info != hint.text) hint.text = info
-        val bearing = direction?.az?.deg() ?: "—"
-        val elevation = direction?.alt?.deg() ?: "—"
-        if (az.text != bearing) az.text = bearing
-        if (alt.text != elevation) alt.text = elevation
         val coords = location?.let { "${it.lat.dec(4)}, ${it.lon.dec(4)}" }
         val state = if (fixed) "指定角度" else data?.sensorNote ?: "准备中"
         val message = listOfNotNull(coords, state, if (trimmed && !fixed) "已修正" else null).joinToString("  ·  ")
         if (note.text != message) note.text = message
         run.isEnabled = ready
         run.alpha = if (ready) 1f else .55f
-        val action = if (fixed) "搜索未来一年" else "锁定准星并搜索一年"
+        val action = when {
+            location == null -> "缺少定位数据"
+            fixed -> "搜索未来一年"
+            else -> "锁定准星并搜索一年"
+        }
         if (run.text != action) run.text = action
     }
 

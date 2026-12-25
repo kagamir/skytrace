@@ -30,16 +30,45 @@ class SightlineTest {
         assertEquals(0.0, sight.pose(5.0, 0L)!!.roll, 1e-6)
     }
 
+    private fun level(az: Double): FloatArray {
+        val s = sin(Math.toRadians(az)).toFloat()
+        val c = cos(Math.toRadians(az)).toFloat()
+        return floatArrayOf(c, 0f, -s, -s, 0f, -c, 0f, 1f, 0f)
+    }
+
     @Test fun northCrossingDoesNotSwingThroughSouth() {
-        fun level(az: Double): FloatArray {
-            val s = sin(Math.toRadians(az)).toFloat()
-            val c = cos(Math.toRadians(az)).toFloat()
-            return floatArrayOf(c, 0f, -s, -s, 0f, -c, 0f, 1f, 0f)
-        }
         sight.update(level(359.0), 0L)
         sight.update(level(1.0), 100_000_000L)
         val az = requireNotNull(sight.aim(0.0, 100_000_000L)).az
         assertTrue(az in 0.0..0.99)
+    }
+
+    @Test fun panAndRollStayWithinThreeDegreesAtNinetyDegreesPerSecond() {
+        for (hz in listOf(60, 120)) {
+            val rolling = Sightline()
+            sight.reset()
+            for (i in 0..hz / 2) {
+                val t = i * 1_000_000_000L / hz
+                val angle = i * 90.0 / hz
+                sight.update(level(angle), t)
+                val s = sin(Math.toRadians(angle)).toFloat()
+                val c = cos(Math.toRadians(angle)).toFloat()
+                rolling.update(floatArrayOf(c, -s, 0f, 0f, 0f, -1f, s, c, 0f), t)
+                assertEquals(angle, sight.aim(0.0, t)!!.az, 3.0)
+                assertEquals(angle, rolling.pose(0.0, t)!!.roll, 3.0)
+            }
+        }
+    }
+
+    @Test fun smallJitterIsStillFilteredAndLateSamplesCannotResetHeading() {
+        sight.update(north, 0L)
+        for (i in 1..120) {
+            val t = i * 1_000_000_000L / 120
+            sight.update(level(if (i % 2 == 0) 0.25 else -0.25), t)
+            assertEquals(45.0, sight.aim(45.0, t)!!.az, 0.05)
+        }
+        sight.update(level(120.0), 900_000_000L)
+        assertEquals(45.0, sight.aim(45.0, 1_000_000_000L)!!.az, 0.05)
     }
 
     @Test fun invalidAndExpiredReadings() {

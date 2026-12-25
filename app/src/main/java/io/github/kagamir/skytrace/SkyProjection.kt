@@ -23,6 +23,8 @@ internal class SkyProjection(
 ) {
     data class Point(val x: Float, val y: Float)
     data class Line(val start: Point, val end: Point)
+    enum class Edge { LEFT, RIGHT, TOP, BOTTOM }
+    data class Guide(val point: Point, val edge: Edge? = null)
 
     private val halfW = width / 2
     private val halfH = height / 2
@@ -47,16 +49,44 @@ internal class SkyProjection(
         return Line(rotate(-length, y), rotate(length, y))
     }
 
-    fun marker(body: Aim): Point? {
-        if (body.alt !in ALTITUDE_RANGE || cp < 0.0) return null
+    /** Intersect the level plane with a fixed display column, even when the line is off screen. */
+    fun horizonY(x: Float): Float {
+        val offset = focal * sp + x * cp * sr
+        val slope = cp * cr
+        if (abs(slope) < 1e-8) return when {
+            abs(offset) < 1e-8 -> 0f
+            offset < 0 -> -halfH.toFloat()
+            else -> halfH.toFloat()
+        }
+        return (offset / slope).coerceIn(-halfH, halfH).toFloat()
+    }
+
+    fun marker(body: Aim): Point? = guide(body)?.takeIf { it.edge == null }?.point
+
+    /** Keep the screen-space direction before dividing by depth, so rear targets never mirror. */
+    fun guide(body: Aim): Guide? {
+        if (body.alt !in ALTITUDE_RANGE || !body.az.isFinite() || cp < 0.0) return null
         val delta = Math.toRadians(body.az - az)
         val alt = Math.toRadians(body.alt)
         val forward = cos(alt) * cos(delta)
         val depth = cp * forward + sp * sin(alt)
-        if (depth <= 1e-8) return null
-        val x = cos(alt) * sin(delta)
-        val y = sp * forward - cp * sin(alt)
-        val p = rotate(focal * x / depth, focal * y / depth)
-        return p.takeIf { abs(it.x) <= halfW && abs(it.y) <= halfH }
+        val right = cos(alt) * sin(delta)
+        val down = sp * forward - cp * sin(alt)
+        val x = right * cr - down * sr
+        val y = right * sr + down * cr
+        if (depth > 1e-8 && abs(x) * focal <= halfW * depth && abs(y) * focal <= halfH * depth) {
+            return Guide(Point((focal * x / depth).toFloat(), (focal * y / depth).toFloat()))
+        }
+        // At the exact antipode both turns are equally short. Pick a deterministic side.
+        if (abs(x) < 1e-8 && abs(y) < 1e-8) return Guide(Point(halfW.toFloat(), 0f), Edge.RIGHT)
+        val horizontal = if (depth > 1e-8) abs(x) * focal > halfW * depth
+            else abs(x) * halfH >= abs(y) * halfW
+        return if (horizontal) {
+            val edgeY = (y * halfW / abs(x)).coerceIn(-halfH, halfH)
+            Guide(Point(Math.copySign(halfW, x).toFloat(), edgeY.toFloat()), if (x < 0) Edge.LEFT else Edge.RIGHT)
+        } else {
+            val edgeX = (x * halfH / abs(y)).coerceIn(-halfW, halfW)
+            Guide(Point(edgeX.toFloat(), Math.copySign(halfH, y).toFloat()), if (y < 0) Edge.TOP else Edge.BOTTOM)
+        }
     }
 }

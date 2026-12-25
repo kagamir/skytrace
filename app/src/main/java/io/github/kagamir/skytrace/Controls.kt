@@ -3,11 +3,13 @@ package io.github.kagamir.skytrace
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.net.Uri
 import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.widget.*
+import androidx.core.view.isEmpty
 
 /** Input is WGS84 latitude/longitude, matching LocationManager's native coordinate system. */
 internal class Controls(private val activity: MainActivity) {
@@ -101,19 +103,50 @@ internal class Controls(private val activity: MainActivity) {
             put(label("允许相机和精确定位，在室外等待卫星定位。点机位标签也可直接输入经纬度。", 14, WHITE), top = 6)
             put(label("点取景框左侧的倍率切换后摄。金色为当前选择，1× 为主摄。标有「变焦」的选项由系统控制，可能使用数字裁剪。", 14, ICE), top = 6)
             put(label("02　对准想要的日月中心", 16, AMBER, true), top = 16)
-            put(label("浅蓝虚线表示仰角 0°。金色太阳和蓝色月亮标出当前中心，底部显示方位角 / 仰角。在山顶俯拍时，可直接瞄准虚线下方或手动输入负仰角。", 14, ICE), top = 6)
+            put(label("浅蓝虚线表示仰角 0°，右侧的「地平线」随它上下移动。在山顶俯拍时，可直接瞄准虚线下方或手动输入负仰角。", 14, ICE), top = 6)
+            put(label("定位后，太阳和月亮的名称跟随各自的图标。日月移出画面时，看边缘的箭头就能找到方向。底部方位和仰角每半秒更新一次。", 14, ICE), top = 6)
             put(label("将中央圆点放到塔尖上方，保持稳定。准星外圈仅辅助瞄准。点击搜索会锁定当时的机位与方向。请勿直接对准太阳。", 14), top = 6)
             put(label("03　选择允许偏差", 16, AMBER, true), top = 16)
             put(label("0.25° 约等于一个月亮的视半径。手机罗盘可能偏差数度，可以先扩大搜索范围，再用已知地标校正。", 14), top = 6)
             put(label("04　挑选拍摄时间", 16, AMBER, true), top = 16)
             put(label("按手机时区显示未来一年内的所有经过，包括负仰角和白天的月亮。月相图展示盈亏，实际倾角随时间和地点变化。标记和结果未考虑地球、地形或建筑遮挡，请现场确认能否看到。", 14), top = 6)
             put(label("机上计算，无网络权限。相机画面不保存。", 13, ICE), top = 16)
-            put(label(assets.open("astronomy-license.txt").bufferedReader().use { it.readText() }, 11, SOFT), top = 18)
+            put(control("开源许可证") { showLicenses() }.apply {
+                background = null
+                pad(0)
+                minHeight = dp(48)
+                setTextColor(AMBER)
+                paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            }, WRAP, top = 4)
         }
         AlertDialog.Builder(this).setTitle("逐曜  ·  使用说明")
             .setView(ScrollView(this).apply { addView(body) })
             .setNeutralButton("权限设置") { _, _ ->
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }.setPositiveButton("明白了", null).show()
+    }
+
+    private fun showLicenses() = with(activity) {
+        val body = stack().apply {
+            pad(24, 8)
+            fun section(projects: String, file: String) {
+                put(label(projects, 15, AMBER, true), top = if (isEmpty()) 0 else 22)
+                val license = assets.open(file).bufferedReader().use { it.readText().trim() }
+                put(label(license, 13, WHITE).apply {
+                    setTextIsSelectable(true)
+                    setLineSpacing(0f, 1.1f)
+                }, top = 6)
+            }
+            section("Astronomy Engine", "astronomy-license.txt")
+            section("libyuv（CameraX）", "libyuv-license.txt")
+            section(
+                "AndroidX（含 Activity KTX、CameraX）\nKotlin 标准库、kotlinx.coroutines\n" +
+                    "JetBrains Annotations\nGuava ListenableFuture\nAuto Value Annotations",
+                "apache-license.txt"
+            )
+        }
+        AlertDialog.Builder(this).setTitle("开源许可证")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton("关闭", null).show()
     }
 }
