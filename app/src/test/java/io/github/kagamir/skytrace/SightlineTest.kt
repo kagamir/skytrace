@@ -14,10 +14,11 @@ class SightlineTest {
     @Test fun backCameraAndRoll() {
         sight.update(north, 0L)
         assertEquals(Aim(0.0, 0.0), sight.aim(0.0, 0L))
-        sight.reset()
+        assertEquals(0.0, sight.pose(0.0, 0L)!!.roll, 1e-6)
         val landscape = floatArrayOf(0f, -1f, 0f, 0f, 0f, -1f, 1f, 0f, 0f)
         sight.update(landscape, 10L)
         assertEquals(Aim(353.5, 0.0), sight.aim(-6.5, 10L))
+        assertEquals(90.0, sight.pose(-6.5, 10L)!!.roll, 1e-6)
     }
 
     @Test fun elevationAndEastDeclination() {
@@ -26,6 +27,7 @@ class SightlineTest {
         val aim = requireNotNull(sight.aim(5.0, 0L))
         assertEquals(95.0, aim.az, 1e-6)
         assertEquals(30.0, aim.alt, 1e-5)
+        assertEquals(0.0, sight.pose(5.0, 0L)!!.roll, 1e-6)
     }
 
     @Test fun northCrossingDoesNotSwingThroughSouth() {
@@ -46,6 +48,7 @@ class SightlineTest {
         assertNull(sight.aim(0.0, 0L))
         sight.update(north, 10L)
         assertNull(sight.aim(0.0, 3_000_000_000L))
+        assertNull(sight.pose(0.0, 3_000_000_000L))
         sight.update(north, 3_000_000_010L)
         sight.reset()
         assertNull(sight.aim(0.0, 3_000_000_020L))

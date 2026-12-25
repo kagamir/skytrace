@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import androidx.core.graphics.withTranslation
 import kotlin.math.*
 
 internal const val INK = 0xff09121c.toInt()
@@ -71,6 +72,11 @@ internal fun LinearLayout.put(view: View, width: Int = MATCH, height: Int = WRAP
 
 /** The marker is an aiming aid, not a model of field of view. Its centre is always the optical axis. */
 internal class SightView(context: Context) : View(context) {
+    var pose: Pose? = null
+    var focalPixels: Float? = null
+        set(value) { field = value; invalidate() }
+    var sky: LiveSky? = null
+        set(value) { field = value; invalidate() }
     var bearing: Double? = null
         set(value) { field = value; invalidate() }
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -81,6 +87,60 @@ internal class SightView(context: Context) : View(context) {
     private val dirs = listOf("北","东北","东","东南","南","西南","西","西北")
     private val arc = RectF()
     private val density = resources.displayMetrics.density
+    private val dashes = DashPathEffect(floatArrayOf(14f, 5f), 0f)
+    private val crescent = Path().apply {
+        moveTo(0f, -10f)
+        arcTo(-10f, -10f, 10f, 10f, -90f, -180f, false)
+        cubicTo(-4f, 5f, -4f, -5f, 0f, -10f)
+        close()
+    }
+
+    private fun drawSky(c: Canvas, w: Float, h: Float) {
+        val device = pose ?: return
+        val focal = focalPixels ?: return
+        if (focal <= 0f) return
+        val projection = SkyProjection(
+            device, focal.toDouble() / density, w.toDouble(), h.toDouble(), display?.rotation ?: 0
+        )
+        projection.horizon()?.let { (a, b) ->
+            pen.style = Paint.Style.STROKE
+            pen.pathEffect = dashes
+            pen.color = 0x70071420
+            pen.strokeWidth = 3.2f
+            c.drawLine(a.x, a.y, b.x, b.y, pen)
+            pen.color = 0xb3d3efff.toInt()
+            pen.strokeWidth = 1.4f
+            c.drawLine(a.x, a.y, b.x, b.y, pen)
+            pen.pathEffect = null
+        }
+        val current = sky ?: return
+        projection.marker(current.sun)?.let { drawBody(c, it, true) }
+        projection.marker(current.moon)?.let { drawBody(c, it, false) }
+    }
+
+    private fun drawBody(c: Canvas, point: SkyProjection.Point, solar: Boolean) = c.withTranslation(point.x, point.y) {
+        pen.style = Paint.Style.FILL
+        pen.color = if (solar) 0x80ffc573.toInt() else 0x9924435c.toInt()
+        drawCircle(0f, 0f, 10f, pen)
+        pen.style = Paint.Style.STROKE
+        repeat(2) { pass ->
+            pen.strokeWidth = if (pass == 0) 4f else 2f
+            pen.color = if (pass == 0) 0x88071420.toInt() else if (solar) AMBER else ICE
+            if (pass == 1) pen.alpha = 218
+            drawCircle(0f, 0f, 10f, pen)
+            if (solar) {
+                repeat(8) {
+                    drawLine(0f, 14f, 0f, 17f, pen)
+                    rotate(45f)
+                }
+            }
+        }
+        if (!solar) {
+            pen.style = Paint.Style.FILL
+            rotate(35f)
+            drawPath(crescent, pen)
+        }
+    }
 
     override fun onDraw(c: Canvas) {
         val w = width / density
@@ -88,6 +148,7 @@ internal class SightView(context: Context) : View(context) {
         c.save()
         c.scale(density, density)
         c.translate(w / 2, h / 2)
+        drawSky(c, w, h)
         pen.style = Paint.Style.STROKE
         arc.set(-27f,-27f,27f,27f)
         for (shadow in listOf(true, false)) {

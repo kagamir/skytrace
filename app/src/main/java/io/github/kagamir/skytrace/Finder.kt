@@ -2,10 +2,15 @@ package io.github.kagamir.skytrace
 
 import android.content.Context
 import android.graphics.Color
+import android.hardware.camera2.CameraCharacteristics
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraInfo
 import androidx.camera.view.PreviewView
+import kotlin.math.tan
 
 /** The preview and reticle share one container so neither system bars nor HUD padding move the aim. */
 internal class Finder(
@@ -22,10 +27,22 @@ internal class Finder(
         scaleType = PreviewView.ScaleType.FILL_CENTER
     }
     private val target = SightView(c)
+    var cameraInfo: CameraInfo? = null
+        set(value) {
+            field = value
+            updateFocalLength()
+        }
     private val site = c.control("等待定位", manual)
     private val note = c.label("", 12, ICE)
     private val az = c.label("—", 23, WHITE, true)
     private val alt = c.label("—", 23, WHITE, true)
+    private val sun = c.label("", 12, AMBER)
+    private val moon = c.label("", 12, ICE)
+    private val skyRow = c.row().apply {
+        visibility = GONE
+        put(sun, 0, WRAP, 1f)
+        put(moon, 0, WRAP, 1f, left = 6)
+    }
     private val run = c.control("锁定准星并搜索一年", search)
     private val resume = c.control("回到实景", clearAim)
     private val cameraButton = c.control("允许相机", requestCamera)
@@ -40,6 +57,7 @@ internal class Finder(
 
     init {
         setBackgroundColor(INK)
+        preview.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateFocalLength() }
         addView(preview, MATCH, MATCH)
         addView(target, MATCH, MATCH)
         with(c) {
@@ -85,6 +103,7 @@ internal class Finder(
                     radius.setTextColor(AMBER)
                     put(radius, WRAP)
                 })
+                put(skyRow, top = if (compact) 4 else 10)
                 put(note, top = if (compact) 4 else 10)
                 run.selectColor(true)
                 run.textSize = 16f
@@ -98,8 +117,48 @@ internal class Finder(
             addView(dock, LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply {
                 setMargins(dp(14),0,dp(14),dp(12))
             })
-            paint(null, null, false, false)
+            paint(null, null, null, false)
         }
+    }
+
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun CameraInfo.sensorFocalLength(): Float? {
+        val info = Camera2CameraInfo.from(this)
+        info.getCameraCharacteristic(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
+            ?.firstOrNull()?.takeIf { it.isFinite() && it > 0f }?.let { return it }
+        val mm = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull() ?: return null
+        val size = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+        val pixels = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) ?: return null
+        return mm * pixels.width / size.width
+    }
+
+    fun updateFocalLength() {
+        val camera = cameraInfo
+        if (camera == null || preview.previewStreamState.value != PreviewView.StreamState.STREAMING) {
+            target.focalPixels = null
+            return
+        }
+        // CameraX maps sensor pixels through the stream crop, display rotation and FILL_CENTER.
+        val focal = runCatching {
+            val sensor = camera.sensorFocalLength() ?: return@runCatching null
+            val scale = camera.zoomState.value?.zoomRatio ?: 1f
+            preview.sensorToViewTransform?.mapRadius(sensor * scale)
+        }.getOrNull()
+        // Approximate a 65° long-edge field of view if the device omits lens metadata.
+        target.focalPixels = focal?.takeIf { it.isFinite() && it > 0f }
+            ?: (maxOf(preview.width, preview.height) / (2 * tan(Math.toRadians(32.5)))).toFloat()
+    }
+
+    fun showSky(sky: LiveSky?) {
+        target.sky = sky
+        skyRow.visibility = if (sky == null) GONE else VISIBLE
+        if (sky == null) return
+        fun Aim.angles() = "${az.dec(1)}° / ${if (alt > 0) "+" else ""}${alt.dec(1)}°"
+        val solar = "太阳  ${sky.sun.angles()}"
+        val lunar = "月亮  ${sky.moon.angles()}"
+        if (sun.text != solar) sun.text = solar
+        if (moon.text != lunar) moon.text = lunar
     }
 
     fun cameraIssue(issue: String?) {
@@ -118,24 +177,29 @@ internal class Finder(
             }.setNegativeButton("取消", null).show()
     }
 
-    fun paint(data: Reading?, direction: Aim?, fixed: Boolean, trimmed: Boolean) {
+    fun paint(data: Reading?, pose: Pose?, manualAim: Aim?, trimmed: Boolean) {
         val location = data?.site
+        val fixed = manualAim != null
+        val direction = manualAim ?: location?.let { pose?.aim }
         val ready = direction != null && direction.alt in 0.0..90.0 && location != null
         val via = data?.locationNote ?: "等待机位"
         val accuracy = data?.accuracyM?.let { "  ±${it.roundToIntSafe()} m" } ?: ""
         val status = if (location == null) via else "$via$accuracy"
         if (site.text != status) site.text = status
         resume.visibility = if (fixed) VISIBLE else GONE
+        target.pose = if (fixed) null else pose
         target.bearing = if (fixed) null else direction?.az
         target.visibility = if (fixed) INVISIBLE else VISIBLE
+        // Keep the middle of the live image clear for low-altitude markers.
         val info = when {
             fixed -> "手动角度 · 实景瞄准已暂停"
             direction != null && direction.alt < 0 -> "向上抬起手机，目标需在地平线上方"
             direction != null && direction.alt > 90 -> "仰角超出范围，请检查修正量"
             !ready -> "对准目标，或点「手动」输入"
-            else -> "稳住手机，将中心点对准目标"
+            else -> null
         }
-        if (info != hint.text) hint.text = info
+        hint.visibility = if (info == null) GONE else VISIBLE
+        if (info != null && info != hint.text) hint.text = info
         val bearing = direction?.az?.deg() ?: "—"
         val elevation = direction?.alt?.deg() ?: "—"
         if (az.text != bearing) az.text = bearing

@@ -17,24 +17,32 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.sin
 
-data class Reading(
-    val aim: Aim?,
+internal data class Reading(
+    val pose: Pose?,
     val site: Site?,
     val accuracyM: Float?,
     val compassAccuracy: Int,
     val declination: Double?,
     val locationNote: String,
     val sensorNote: String
-)
+) {
+    // Without a site, pitch and roll are usable but heading is still magnetic.
+    val aim: Aim? get() = if (declination != null) pose?.aim else null
+}
 
 /** Android's row-major rotation matrix maps device axes to magnetic east, north, up. */
 internal class Sightline {
     private var east = 0.0
     private var north = 0.0
     private var up = 0.0
+    private var rightEast = 0.0
+    private var rightNorth = 0.0
+    private var rightUp = 0.0
     private var previousNs: Long? = null
 
     fun reset() {
@@ -46,7 +54,10 @@ internal class Sightline {
         val x = -matrix[2].toDouble()
         val y = -matrix[5].toDouble()
         val z = -matrix[8].toDouble()
-        if (x * x + y * y + z * z !in 0.9..1.1) return
+        val rx = matrix[0].toDouble()
+        val ry = matrix[3].toDouble()
+        val rz = matrix[6].toDouble()
+        if (x * x + y * y + z * z !in 0.9..1.1 || rx * rx + ry * ry + rz * rz !in 0.9..1.1) return
 
         // Average unit vectors, not angles, to stay continuous across true north.
         val dt = previousNs?.let { (timeNs - it) / 1e9 }
@@ -58,6 +69,11 @@ internal class Sightline {
         east += alpha * (x - east)
         north += alpha * (y - north)
         up += alpha * (z - up)
+        // Keep the device's right axis as well. The optical axis alone loses roll.
+        val blend = if (rx * rightEast + ry * rightNorth + rz * rightUp < 0.9) 1.0 else alpha
+        rightEast += blend * (rx - rightEast)
+        rightNorth += blend * (ry - rightNorth)
+        rightUp += blend * (rz - rightUp)
         previousNs = timeNs
     }
 
@@ -69,10 +85,20 @@ internal class Sightline {
         val azimuth = if (horizontal < 1e-8) 0.0 else (bearing + 360.0) % 360.0
         return Aim(azimuth, Math.toDegrees(atan2(up, horizontal)))
     }
+
+    fun pose(declination: Double, nowNs: Long): Pose? {
+        val aim = aim(declination, nowNs) ?: return null
+        // Project device right onto the level right/up basis, even at the zenith.
+        val a = Math.toRadians(aim.az - declination)
+        val h = Math.toRadians(aim.alt)
+        val right = rightEast * cos(a) - rightNorth * sin(a)
+        val vertical = rightUp * cos(h) - (rightEast * sin(a) + rightNorth * cos(a)) * sin(h)
+        return Pose(aim, Math.toDegrees(atan2(vertical, right)))
+    }
 }
 
 /** Called by the activity on the main thread. Only requests foreground GNSS updates. */
-class FieldSensors(context: Context, private val onReading: (Reading) -> Unit) {
+internal class FieldSensors(context: Context, private val onReading: (Reading) -> Unit) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val sensors = app.getSystemService(SensorManager::class.java)
@@ -252,16 +278,16 @@ class FieldSensors(context: Context, private val onReading: (Reading) -> Unit) {
             !precise || accuracy == null || accuracy > 50f -> "大致位置"
             else -> "GPS 已定位"
         }
-        val direction = declination?.let { sightline.aim(it, lastEmitNs) }
+        val pose = sightline.pose(declination ?: 0.0, lastEmitNs)
         val sensorNote = when {
             !hasSensor -> "无方向传感器，请手动输入"
             site == null -> "等待机位"
-            direction == null -> "等待方向数据"
+            pose == null -> "等待方向数据"
             quality <= SensorManager.SENSOR_STATUS_ACCURACY_LOW -> "精度低，请绕 8 字校准"
             fallback -> "磁力计 · 真北"
             else -> "真北"
         }
-        onReading(Reading(direction, site, accuracy, quality, declination, locationNote, sensorNote))
+        onReading(Reading(pose, site, accuracy, quality, declination, locationNote, sensorNote))
     }
 
     // Expire old data even when the phone stops reporting sensor or location events.

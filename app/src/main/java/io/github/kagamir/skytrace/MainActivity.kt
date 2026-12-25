@@ -20,6 +20,7 @@ import java.time.ZoneId
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
@@ -35,8 +36,10 @@ class MainActivity : ComponentActivity() {
     private var cameraRequest = 0
     private var onScreen = false
     private var activePlan: Plan? = null
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newSingleThreadScheduledExecutor()
     private var task: Future<*>? = null
+    private var liveSite: Site? = null
+    private var liveTask: Future<*>? = null
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (activePlan == null && onScreen) {
@@ -75,6 +78,7 @@ class MainActivity : ComponentActivity() {
             startCamera()
             render()
         }, ::search)
+        finder.preview.previewStreamState.observe(this) { finder.updateFocalLength() }
         if (state != null) {
             finder.tolerance = state.getDouble("radius",0.5)
             azOffset = state.getDouble("azOffset")
@@ -123,6 +127,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         onScreen = false
         field.stop()
+        watchSky(null)
         stopCamera()
         super.onStop()
     }
@@ -135,6 +140,7 @@ class MainActivity : ComponentActivity() {
 
     private fun stopCamera() {
         cameraRequest++
+        finder.cameraInfo = null
         camera?.unbindAll()
         camera = null
         finder.preview.visibility = android.view.View.INVISIBLE
@@ -159,7 +165,9 @@ class MainActivity : ComponentActivity() {
                     val preview = Preview.Builder().build().apply {
                         setSurfaceProvider(finder.preview.surfaceProvider)
                     }
-                    service.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview)
+                    finder.cameraInfo = service.bindToLifecycle(
+                        this, CameraSelector.DEFAULT_BACK_CAMERA, preview
+                    ).cameraInfo
                 } catch (_: Exception) {
                     finder.cameraIssue("后摄不可用 · 点击重试")
                 }
@@ -167,10 +175,35 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun currentAim() = fixed ?: reading?.aim?.corrected(azOffset, altOffset)
+    private fun currentPose() = reading?.pose?.let { it.copy(aim = it.aim.corrected(azOffset, altOffset)) }
+
+    private fun currentAim() = fixed ?: reading?.site?.let { currentPose()?.aim }
 
     private fun render() {
-        finder.paint(reading, currentAim(), fixed != null, azOffset != 0.0 || altOffset != 0.0)
+        watchSky(if (onScreen && fixed == null && activePlan == null) reading?.site else null)
+        finder.paint(reading, currentPose(), fixed, azOffset != 0.0 || altOffset != 0.0)
+    }
+
+    // Reproject on every sensor reading, but calculate both ephemerides just once a second.
+    private fun watchSky(site: Site?) {
+        if (site == liveSite) return
+        liveTask?.cancel(false)
+        liveSite = site
+        if (site == null) {
+            finder.showSky(null)
+            return
+        }
+        liveTask = worker.scheduleWithFixedDelay({
+            val sky = try {
+                LiveSky.at(site, System.currentTimeMillis())
+            } catch (_: Exception) {
+                // Clear stale markers and let the next scheduled update retry.
+                null
+            }
+            runOnUiThread {
+                if (liveSite === site && !isDestroyed) finder.showSky(sky)
+            }
+        }, 0, 1, TimeUnit.SECONDS)
     }
 
     private fun edit(plan: Plan? = null) {
@@ -221,6 +254,7 @@ class MainActivity : ComponentActivity() {
     private fun begin(plan: Plan) {
         activePlan = plan
         field.stop()
+        watchSky(null)
         stopCamera()
         root.removeAllViews()
         val bar = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal)

@@ -100,6 +100,7 @@ internal class Controls(private val activity: MainActivity) {
             put(label("01　站在实际拍摄位置", 16, AMBER, true))
             put(label("允许相机和精确定位，在室外等待卫星定位。点机位标签也可直接输入经纬度。", 14, WHITE), top = 6)
             put(label("02　对准想要的日月中心", 16, AMBER, true), top = 16)
+            put(label("浅蓝虚线表示仰角 0°。画面中的金色太阳和蓝色月亮标出当前中心，图标大小不代表实际视角。底部按方位角 / 仰角列出日月位置，仰角为负时只显示读数。", 14, ICE), top = 6)
             put(label("将中央圆点放到塔尖上方，保持稳定。准星外圈仅辅助瞄准。点击搜索会锁定当时的机位与方向。请勿直接对准太阳。", 14), top = 6)
             put(label("03　选择允许偏差", 16, AMBER, true), top = 16)
             put(label("0.25° 约等于一个月亮的视半径。手机罗盘可能偏差数度，可以先扩大搜索范围，再用已知地标校正。", 14), top = 6)
